@@ -1,0 +1,256 @@
+{
+ "_note": "Real Bybit v5 public payloads recorded 2026-11-30 ~14:41 UTC (verbatim, conn_id replaced). Used only by unit tests.",
+ "spot_subscribe_ack": {
+  "success": true,
+  "ret_msg": "subscribe",
+  "conn_id": "redacted",
+  "req_id": "s1",
+  "op": "subscribe"
+ },
+ "spot_pong": {
+  "success": true,
+  "ret_msg": "pong",
+  "conn_id": "redacted",
+  "req_id": "p1",
+  "op": "ping"
+ },
+ "spot_bbo": [
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049675424,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59235.5",
+      "0.246893"
+     ]
+    ],
+    "a": [
+     [
+      "59235.6",
+      "0.54323"
+     ]
+    ],
+    "u": 13822094,
+    "seq": 119324656488
+   },
+   "cts": 1796049675421
+  },
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049675434,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59235.5",
+      "0.112701"
+     ]
+    ],
+    "a": [
+     [
+      "59235.6",
+      "0.54323"
+     ]
+    ],
+    "u": 13822095,
+    "seq": 119324656510
+   },
+   "cts": 1796049675432
+  },
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049675444,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59235.5",
+      "0.143201"
+     ]
+    ],
+    "a": [
+     [
+      "59235.6",
+      "0.484039"
+     ]
+    ],
+    "u": 13822096,
+    "seq": 119324656538
+   },
+   "cts": 1796049675442
+  }
+ ],
+ "spot_trade_multi": {
+  "topic": "publicTrade.BTCUSDT",
+  "ts": 1796049675301,
+  "type": "snapshot",
+  "data": [
+   {
+    "i": "2290000001286666980",
+    "T": 1796049675299,
+    "p": "59240.3",
+    "v": "0.00399",
+    "S": "Sell",
+    "seq": 119324655886,
+    "s": "BTCUSDT",
+    "BT": false,
+    "RPI": false
+   },
+   {
+    "i": "2290000001286666981",
+    "T": 1796049675299,
+    "p": "59240.3",
+    "v": "0.050641",
+    "S": "Sell",
+    "seq": 119324655886,
+    "s": "BTCUSDT",
+    "BT": false,
+    "RPI": false
+   },
+   {
+    "i": "2290000001286666982",
+    "T": 1796049675299,
+    "p": "59240.3",
+    "v": "0.03",
+    "S": "Sell",
+    "seq": 119324655886,
+    "s": "BTCUSDT",
+    "BT": false,
+    "RPI": false
+   }
+  ]
+ },
+ "linear_subscribe_ack": {
+  "success": true,
+  "ret_msg": "",
+  "conn_id": "redacted",
+  "req_id": "s1",
+  "op": "subscribe"
+ },
+ "linear_pong": {
+  "success": true,
+  "ret_msg": "pong",
+  "conn_id": "redacted",
+  "req_id": "p1",
+  "op": "ping"
+ },
+ "linear_bbo": [
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049674846,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59213.7",
+      "1.042"
+     ]
+    ],
+    "a": [
+     [
+      "59213.8",
+      "1.923"
+     ]
+    ],
+    "u": 28869889,
+    "seq": 858428424335
+   },
+   "cts": 1796049674844
+  },
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049674856,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59213.7",
+      "1.042"
+     ]
+    ],
+    "a": [
+     [
+      "59213.8",
+      "1.922"
+     ]
+    ],
+    "u": 28869890,
+    "seq": 858428424369
+   },
+   "cts": 1796049674854
+  },
+  {
+   "topic": "orderbook.1.BTCUSDT",
+   "ts": 1796049674866,
+   "type": "snapshot",
+   "data": {
+    "s": "BTCUSDT",
+    "b": [
+     [
+      "59213.7",
+      "0.841"
+     ]
+    ],
+    "a": [
+     [
+      "59213.8",
+      "1.922"
+     ]
+    ],
+    "u": 28869891,
+    "seq": 858428424435
+   },
+   "cts": 1796049674864
+  }
+ ],
+ "linear_trade_multi": {
+  "topic": "publicTrade.BTCUSDT",
+  "type": "snapshot",
+  "ts": 1796049675303,
+  "data": [
+   {
+    "T": 1796049675301,
+    "s": "BTCUSDT",
+    "S": "Sell",
+    "v": "0.001",
+    "p": "59213.70",
+    "L": "MinusTick",
+    "i": "1697d7ef-330f-5cde-b12c-6ffd6a0420d5",
+    "BT": false,
+    "RPI": false,
+    "seq": 858428426609
+   },
+   {
+    "T": 1796049675301,
+    "s": "BTCUSDT",
+    "S": "Sell",
+    "v": "0.100",
+    "p": "59213.70",
+    "L": "ZeroMinusTick",
+    "i": "8334c091-5063-516a-bb9c-ff4a517254d2",
+    "BT": false,
+    "RPI": false,
+    "seq": 858428426609
+   },
+   {
+    "T": 1796049675301,
+    "s": "BTCUSDT",
+    "S": "Sell",
+    "v": "0.254",
+    "p": "59213.70",
+    "L": "ZeroMinusTick",
+    "i": "ccc3299f-b7fb-5df9-81a6-89952fecebd8",
+    "BT": false,
+    "RPI": false,
+    "seq": 858428426609
+   }
+  ]
+ }
+}

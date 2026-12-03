@@ -1,0 +1,7 @@
+{
+  "_note": "Verbatim message shapes observed live from Binance on 2026-11-30 (values copied from a probe). Synthetic test fixtures only - never mixed with captured data.",
+  "spot_book_ticker_wrapped": {"stream":"btcusdt@bookTicker","data":{"u":103972244268,"s":"BTCUSDT","b":"59742.62000000","B":"4.32864000","a":"59742.63000000","A":"0.69804000"}},
+  "spot_agg_trade_wrapped": {"stream":"btcusdt@aggTrade","data":{"e":"aggTrade","E":1796036938095,"s":"BTCUSDT","a":4136812413,"p":"59742.63000000","q":"0.00836000","f":6931299316,"l":6931299316,"T":1796036938094,"m":false,"M":true}},
+  "um_book_ticker": {"e":"bookTicker","u":12283722645176,"s":"BTCUSDT","ps":"BTCUSDT","b":"59711.00","B":"5.866","a":"59711.10","A":"0.128","T":1796036937557,"E":1796036937557,"st":1},
+  "um_agg_trade": {"e":"aggTrade","E":1796036937671,"a":3558219663,"s":"BTCUSDT","p":"59711.00","q":"0.001","nq":"0.001","f":8359458242,"l":8359458242,"T":1796036937584,"m":true,"st":1}
+}

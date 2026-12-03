@@ -1,0 +1,22 @@
+# Environment
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
+
+# Captured data, logs and generated reports (large / machine-specific)
+data/
+!data/sample/
+logs/
+reports/*.md
+reports/*.json
+!reports/.gitkeep
+
+# Secrets (none are needed for the public feeds)
+.env
+*.key
+
+# Training artefacts written by CatBoost
+catboost_info/

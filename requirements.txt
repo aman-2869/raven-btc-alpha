@@ -1,0 +1,25 @@
+# Pinned to the versions tested on 2026-11-30 (Python 3.12.3, macOS arm64).
+websockets==17.4
+pyarrow==26.0.1
+certifi==2026.11.20  # explicit CA bundle for TLS (see collector/streams.py make_ssl_context)
+# tests
+pytest==9.2.0
+pytest-asyncio==1.5.0
+# Phase 3 only (REST depth snapshots)
+httpx==0.29.0
+# research / notebooks (exploration only so far)
+numpy==2.5.5
+pandas==3.1.1
+matplotlib==3.11.2
+ipykernel==7.4.0
+nbconvert==7.17.2  # to execute notebooks headlessly: jupyter nbconvert --execute
+# modelling (installed 2026-12-02)
+scikit-learn==1.9.1
+scipy==1.18.1
+lightgbm==4.7.0
+xgboost==3.4.1
+catboost==1.2.10
+torch==2.15.0
+# macOS: lightgbm and xgboost need an OpenMP runtime (libomp.dylib). The usual fix is `brew install libomp`.
+# This machine avoids a system-wide install instead: both libraries were pointed at the copy that torch ships
+# inside .venv (install_name_tool -add_rpath @loader_path/../../torch/lib, then codesign -s -). See README.
