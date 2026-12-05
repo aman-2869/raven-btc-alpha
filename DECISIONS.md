@@ -2,6 +2,8 @@
 
 A running log of choices, the alternatives rejected and the dead ends. Newest entries go at the bottom.
 
+**3 December audit notice:** implementation defects invalidate the earlier experimental comparisons and hypothesis verdicts as current evidence. They are retained as history. See [docs/AUDIT.md](docs/AUDIT.md) and the new audit entry below.
+
 ## 1. Research question
 
 _Status: accepted 2 Dec 2026, before any Stage 3 model was fitted. It was first committed on 3 Dec together with
@@ -421,3 +423,354 @@ BTCUSDT spot returns in these data is linear and very short-lived. It is carried
 Binance spot, Binance perp and Bybit perp, plus order flow and the perp–spot basis. Gradient boosting, used directly
 or on ridge's errors, adds nothing robust over an 11-feature ridge. H2 (ordering; Stage 5) is still untested.
 
+
+### 2026-12-03: redundancy study, fixed before any arm is run (approved by me)
+
+**Question.** Does a less redundant representation of the features improve accuracy or coefficient stability of
+ridge at 5 s and 30 s? Collinearity is *not* assumed to explain the current rankings. Ridge already handles
+correlated inputs, and dropping a correlated feature can lose information. The full proposal is in
+`research/redundancy.py`'s docstring; the parts fixed here are the ones a result could otherwise bend.
+
+**Found while reading the code, before running anything:**
+
+* Enhanced ridge's screened inputs contain an exact linear dependency (before winsorisation):
+  `dbasis_5s = ret_perp_1s + ret_perp_lag1_2 + ret_perp_lag2_5 − ret_spot_5s`. The Spearman screen compares only
+  pairs, so it cannot catch this.
+* Basic ridge is not nested in enhanced ridge: screening drops raw `flow_spot_5s`, `flow_perp_5s` and
+  `ofi_spot_5s`, and the transforms differ. "Enhanced vs basic ridge" therefore changes three things at once.
+* Screening and the multilevel-OFI PCA are fitted on the whole outer training block, before the inner split that
+  chooses α. The new pipeline fits them on the inner-fit rows while tuning, then refits them on the outer block.
+* About 30 screened features carry no direction (depth, counts, time since the last quote). In a ridge with no
+  intercept they can only add a time-varying drift. That is a competing explanation for the 30 s collapse, tested
+  by its own arm (F-dir).
+  * Made precise before running: a feature is *directionless* if it is unchanged when bid and ask are swapped and
+    the price path is mirrored. That gives 24 features: depth levels and their changes, time since the mid
+    changed, quote age, the perp spread, trade counts, average trade size, update counts, the depth standard
+    deviation, resilience, `relint_30s`, `corr_ps_30s`, `disagree_spot` (a product of two signed terms), and the 4
+    Lévy areas (the area of a mirrored path is unchanged).
+  * Paired bid/ask quantities (depletion, replenishment, cancellation, concentration, slope, span) stay in F-dir,
+    because their bid − ask contrast is directional. The list is `DIRECTIONLESS` in `research/redundancy.py`.
+* `evaluate.block_bootstrap_mean` draws 300-row blocks across gaps and fold boundaries. This study uses a
+  gap-aware version (below). The old interval is still reported.
+
+**Arms** (same rows, labels, folds, purge and inner split; ridge only, no trees or residual models):
+
+* Baseline (10 basic columns):
+  * B0, existing basic ridge;
+  * B1, compact (one option per group, all 48 combinations tried with α on the inner block; at most 9 columns,
+    all linear functions of the 10 basic columns. The proposal said "at most 8"; its own candidate lists allow 9,
+    and the lists are what is fixed);
+  * B2, PCA with all components (implementation check);
+  * B3, PCA with k components (k and α chosen on the inner block);
+  * B-E10, a full-span re-parameterisation (secondary).
+* Broad inventory:
+  * F0, enhanced ridge with screening refitted inside the inner split;
+  * F0-old, the stored procedure (check);
+  * F1, compact (directional groups, one coordinate pass in a fixed order);
+  * F2, PCA with all components (check);
+  * F3, PCA with k components;
+  * secondary: F-dir (F0 without the directionless features), F-noscreen (all 104, no Spearman screen) and
+    F0-ext (α grid + {30, 100}).
+* Exploratory only (snooped, never called confirmation): R0 = reference ridge, R1 = B1 + `qi_bybit_perp`.
+* The candidate lists for B1 and F1 are fixed in `research/redundancy.py` now. The diagnostics may remove a
+  candidate only if it is identical to another.
+
+**Primary comparisons, 8 tests:** B1 vs B0, B3 vs B0, F1 vs F0 and F3 vs F0, each at h = 5 and h = 30.
+
+**Decision rules:**
+
+* **"Improves"** needs all of:
+  * mean squared-error gain > 0 in ≥ 4 of 5 folds (entry 1);
+  * the gap-aware bootstrap interval of ΔR²_zero excludes zero at the Bonferroni level 1 − 0.05/8 = 99.375%. The
+    bootstrap uses 300 s blocks inside contiguous runs of seconds, resampled within each fold, with 2,000
+    replicates;
+  * the same sign with 1,800 s blocks. Made precise before running: the 1,800 s-block interval at the same
+    adjusted level must also exclude zero on the same side.
+* **"No material difference"** only if the whole adjusted interval lies inside ±δ: δ = 0.10 R² points at 5 s and
+  0.05 at 30 s. Otherwise **inconclusive**, never "equivalent".
+* **Coefficient stability (descriptive):** at a fixed common α:
+  * the median across-fold coefficient of variation falls by ≥ 25%;
+  * the median within-fold bootstrap standard error falls;
+  * sign agreement is no worse;
+  * accuracy is non-inferior (adjusted lower bound > −δ).
+* **Implementation checks, before any result is read:**
+  * B0 and F0-old reproduce the stored `ridge_basic` and `ridge_full` predictions;
+  * B2 ≡ B0 and F2 ≡ F0;
+  * B-E10 ≡ B0 at α = 0 with winsorisation off.
+* **`qi_bybit_perp`:** F1 may select it (it was in the catalogue approved before fitting); results that use it are
+  flagged.
+
+**Predictions stated in advance (the agent's, not results):**
+
+* B2 and F2 equal B0 and F0 to numerical precision.
+* B3 ties or loses: truncation ranks components by variance, and the (perp − spot) return direction that carries
+  signal is likely a low-variance component.
+* B1 changes predictions little. Its re-parameterised return pair may stabilise the `ret_spot`/`ret_perp`
+  coefficients.
+* If F-dir recovers most of F0's 30 s loss, the cause is directionless features, not redundancy.
+
+### 2026-12-03: redundancy study, results (development data; holdout not read)
+
+Source: `reports/redundancy.md|json` (`python -m research.redundancy run`, `diagnose`, `report`). Wall time about
+10 minutes for all arms plus 5 for the diagnostics; ridge only.
+
+**Implementation checks: all pass at both horizons.**
+
+* B0, R0 and F0old reproduce the stored `ridge_basic`, `ridge_ref` and `ridge_full` with a maximum difference of 0.
+  * The first B0 run differed by 1.6e-12 to 6.6e-12 bp, above the 1e-12 tolerance, so the report refused to
+    tabulate.
+  * The cause was memory layout: the same values in column-major order change BLAS rounding. The baseline arms now
+    pass row-major arrays. The tolerance was not changed.
+* B2 ≡ B0 and F2 ≡ F0: relative difference ≤ 9e-12, the same α in every fold, and inner R² equal at every α.
+* BE10 ≡ B0 at α = 0 without winsorisation: relative difference ≤ 5e-12.
+
+**Primary comparisons** (ΔR²_zero in points; 99.375% gap-aware intervals, 300 s blocks):
+
+| | 5 s | verdict | 30 s | verdict |
+|---|---|---|---|---|
+| B1 compact vs B0 | −0.011, 1/5 folds, [−0.049, +0.029] | no material difference | +0.026, 5/5, [−0.047, +0.098] | inconclusive |
+| B3 PCA-k vs B0 | −0.044, 2/5, [−0.124, +0.033] | inconclusive | −0.028, 3/5, [−0.127, +0.075] | inconclusive |
+| F1 compact vs F0 | +0.079, 4/5, [−0.133, +0.287] | inconclusive | **+0.809, 4/5, [+0.172, +1.547]** (1,800 s: [+0.077, +1.542]) | **improves** |
+| F3 PCA-k vs F0 | −0.018, 2/5, [−0.042, +0.005] | no material difference | +0.109, 2/5, [−0.070, +0.291] | inconclusive |
+
+**Secondary and exploratory** (95%, unadjusted):
+
+* **F-dir vs F0:** +0.197 at 5 s (4/5 folds, interval above zero) and +0.334 at 30 s (4/5 folds, interval includes
+  zero).
+* **F-noscreen vs F0:** −0.047 and +0.030, neither significant. The Spearman screen makes no measurable
+  difference to ridge.
+* **F0 vs F0old:** about 0 at both horizons. Fitting the screen inside the inner split changed one α choice and
+  nothing material.
+* **F0-ext:** identical to F0 (α = 30 and 100 were never chosen).
+* **F1 vs B0:** +0.057 at 5 s and −0.081 at 30 s, neither significant.
+* **R0 vs B0:** +0.209 at 5 s and +0.013 at 30 s, as before. Snooped.
+
+**Coefficient stability: no arm meets the stability criteria fixed in advance.**
+
+* B1 and B3 are *less* stable than B0: the across-fold coefficient of variation is up by more than 100% at both
+  horizons.
+* **At a common α (0.1), basic ridge's coefficients are stable.** At 5 s, `ret_spot_5s` is −0.044 to −0.055 and
+  `ret_perp_5s` +0.026 to +0.063 across the folds.
+* The swings reported earlier (−0.20/+0.14 in folds 2–3) come from α = 0 being chosen in those folds, not from
+  estimation noise.
+* **The perp − spot contrast is weakly identified.**
+  * Parameterisations that use `dbasis_5s` (B1 options a/c/d, BE10) give contrast coefficients 3–6 times larger,
+    for example −0.31/+0.32.
+  * Their predictions are nearly identical: BE10 vs B0 is inside ±δ at both horizons.
+  * The penalty geometry decides the coefficients, not the data.
+
+**Diagnostics:**
+
+* **Basic set:** condition number 13–15. One near-pair, `ret_spot_5s`–`ret_perp_5s` (Pearson 0.96, VIF about
+  22).
+* **Screened set:** condition number 56–64.
+* **All 104:** condition number 225–257. Cancellation vs depletion has VIF above 1,000, and `dimb3`/`dimb10`/
+  `dimbw` spot has ρ ≈ 1.00.
+* **The exact dependency (ii) is exact only before winsorisation.**
+  * Clipping each column at its own 0.1%/99.9% quantiles touches 0.8% of rows.
+  * It leaves a residual whose standard deviation is 42% of `dbasis_5s`'s.
+  * So ridge does not see an exact dependency: it sees a basis-change column partly made of clipping noise.
+* **PCA scores are not orthogonal out of sample:** the largest |r| between components on test blocks is up to
+  0.44 for the basic set and 0.47 for the screened set.
+
+**Predictions stated in advance, against the outcome:**
+
+* B2/F2 equivalence: **confirmed**.
+* B3 ties or loses: **consistent** (−0.044 and −0.028), but inconclusive, not proven.
+* B1 changes predictions little: **confirmed**.
+* B1 may stabilise the return coefficients: **wrong**. It made them larger and less stable; the "instability"
+  was the choice of α.
+* F-dir recovers most of F0's 30 s loss: **not supported**. It recovers 0.33 of the 0.89-point gap to B0 (about
+  37%), with an interval that includes zero.
+
+**Reading (the agent's, for the user to confirm):**
+
+* **Collinearity, as such, does not explain the rankings.**
+  * Rotating to uncorrelated components is exactly neutral.
+  * Truncating low-variance components helps nowhere.
+* **Enhanced ridge's 30 s collapse is caused by its size.**
+  * The compact economic set (13–16 columns) repairs it (+0.81 points, the only primary test that passes).
+  * Removing only the directionless features repairs about a third of it.
+  * This points to too many weak predictors for a weak 30 s signal, of which redundancy is one part.
+  * **The three causes cannot be separated with these arms:** redundancy, directionless features and sheer
+    count were all removed together in F1.
+* **Unchanged:** the compact broad set still does not beat basic ridge at either horizon, and no representation
+  improves on basic ridge. The earlier conclusion stands: the forecastable part is linear and carried by a few
+  features, and adding more linear features does not help.
+
+**Flags:**
+
+* F1 selected `qi_bybit_perp` in 2/5 folds at 5 s and 3/5 at 30 s. Bybit adds only +0.013 points at 30 s
+  (R0 vs B0), so it cannot account for F1's +0.81.
+* F1 selected `area_os_10s`, a directionless feature by the symmetry definition, in all 5 folds at 5 s. That
+  suggests an up/down asymmetry in the data; it was not investigated.
+
+
+### 2026-12-03: code and scientific-rigour audit
+
+At the user's request, audited the implementation against the supplied brief and
+repaired receive-time depth availability, invalid-book propagation, non-causal
+cancellation proxies, inner preprocessing leakage, residual cross-fit leakage,
+XGBoost stopping-round prediction and writer shutdown durability. Added artifact
+provenance, gap-aware uncertainty and regression tests. Removed duplicate/unused
+code while preserving the existing redundancy work and historical record.
+
+Earlier scores and mechanism verdicts must be regenerated; they are not endorsed
+by the corrected code. Chronological residual fitting excludes its warm-up and
+keeps an independent pre-validation anchor. Cancellation columns are explicitly
+unmatched-depletion proxies. Failure to reject a null is not proof that a market
+mechanism is absent. The development model search remains exploratory.
+
+The original 123 tests passed despite these defects. Added tests target the
+counterexamples directly. A bounded integration run used 2 December 12:00–13:00
+UTC only and exercised both horizons and all three native tree libraries. The
+final verification record is in docs/AUDIT.md. The audit did not evaluate the
+holdout, alter raw data, restart capture or commit changes. Historical collector
+invalid markers still merit replay from diffs/snapshots before strong depth claims.
+
+
+### 2026-12-03: submission cleanup and remaining scope
+
+The user requested an ordered completion plan and deletion of unnecessary final
+submission material. Removed superseded output artifacts and reports, scratch
+files/caches, the duplicate historical dossier and the extra exploration notebook.
+Replaced the feature-planning draft with a current implementation reference at the
+same path so earlier references remain traceable. The raw captures, operational
+logs, small sample, corrected baseline evidence and useful research code remain.
+The historical results above are retained as a record, even though their old
+output files have now been removed.
+
+Recommended completion scope: focus the final comparison on the accepted H1 depth
+question using the retained baseline, enhanced ridge and one residual LightGBM;
+prefer required BBO-derived best-level depth if historical reconstructed-book
+availability cannot be independently validated. Do not add new neural-model or
+trading-economics work as a requirement to finish. This is a proposed completion
+scope, not a claim that new model comparisons or final selection have been made.
+
+Before any final holdout run: certify captured coverage and fixed endpoints,
+resolve input validity, rerun selected development comparisons, freeze model and
+implementation, test an isolated single-use evaluator, and finish personal and
+reproducibility requirements. README.md contains the full ordered plan. The
+holdout was not opened during this cleanup.
+
+
+### 2026-12-04: final experiment and holdout protocol, fixed before it is run
+
+_Drafted by the AI agent on 4 Dec from the completion plan in README.md. I approved that plan on 4 Dec ("rest go")
+and the agent's recommendations in it: best bid/ask depth for H1, and using the whole pre-holdout period once the
+capture end is fixed. This entry was written after that approval and before any run it describes._
+
+**Why best bid/ask only.** The audit found that the old depth collector could backdate invalid-book markers, and
+the historical diffs and snapshots have not been replayed to check them. The final experiment therefore leaves
+out the reconstructed 10-level books (families F2_mlofi and F5_depth). H1 is tested with best-level depth from the
+required bookTicker feeds. The depth group is the one fixed in `research/attribution.py` on 2 Dec, without its
+10-level part: `logd1_spot`, `logd1_perp`, `dlogd1_spot_5s`, `dlogd1_perp_5s`, `logd1_std_spot_30s`,
+`ofi_depth_spot_5s`, `aggr_depth_spot_5s`, `pflow_sdepth_5s`.
+
+**Eligible rows.** The four required Binance streams fresh over the 300 s lookback and the spot quote fresh through
+t + h: the baseline's rule, for every model. Optional Bybit values are carried forward as known at t and never
+select rows. (In the audit version, Bybit staleness also removed rows from the extended experiment.) Before
+Bybit's first quote (30 Nov 11:51–14:46 UTC, 3.6% of eligible development rows) the four Bybit features are set to
+0, meaning no information. The rehearsal found this case on 4 Dec, when `ridge_ref` failed on the missing values.
+It was fixed before any result was produced.
+
+**Development period.** Everything before the holdout once `CAPTURE_END` is set; the holdout is the final 20% by
+clock time. The conservative 2 Dec 23:06 cutoff no longer applies, because every comparison is rerun. No model has
+used the data between that cutoff and the holdout start.
+
+**Candidates, simplest first.**
+1. `ridge_basic`: the brief's baseline, 10 features from the four required streams.
+2. `ridge_ref`: plus Bybit perp queue imbalance (my 2 Dec decision). It was found on test folds, so its
+   development comparison is optimistic and the holdout is its real test.
+3. `ridge_full`: enhanced ridge on the best bid/ask feature set, screened inside each fold.
+4. `res_lgbm`: basic ridge plus LightGBM on ridge's chronological cross-fit errors, same features.
+
+XGBoost, CatBoost, direct trees, residuals on the reference ridge, the redundancy arms and the GRU are not part of
+the final experiment. **H2 was not tested** and will be reported as untested.
+
+**H1 decision (entry 1, unchanged except the interval).** At each horizon H1 is falsified if neither `ridge_full`
+nor `res_lgbm` improves on `ridge_basic`: gain > 0 in at least 4 of 5 folds and the 95% block-bootstrap interval
+above zero. That interval is now the audit's gap-aware bootstrap with 5-minute blocks inside each fold, not the
+original row blocks. If `res_lgbm` improves, H1's mechanism is falsified when the depth group's grouped
+permutation importance is not above zero and `ridge_full` recovers less than half of the residual model's gain.
+Prediction, unchanged: the effects are larger at 5 s than at 30 s.
+
+**Selection rule, per horizon.** Start from `ridge_basic`. For each later candidate in the order above, switch to
+it if it improves on the current choice under the same entry-1 test. `python -m research.final select` applies the
+rule and writes `docs/evidence/final_spec.json`. The spec records the code fingerprint, the development feature
+artifact, the capture end, the holdout start, the selected model per horizon and the development evidence.
+
+**Holdout, evaluated once (`python -m research.final evaluate`).**
+* Every candidate is refitted with the same per-fold procedure on all development rows whose label ends before the
+  holdout, then predicts every eligible holdout row. All four are reported; the baseline always appears and the
+  selected model is marked.
+* Uncertainty: four equal-time holdout segments, gap-aware 5-minute block bootstrap within them.
+* "The selected model beats the baseline on the holdout" is claimed only if its ΔR² is positive and the 95%
+  interval is above zero; otherwise it is reported as not shown. The result is reported whatever it is, with no
+  retuning afterwards.
+* Safeguards in code: the evaluation refuses to start if the research code, capture end or holdout start differ
+  from the spec. It claims a receipt (`docs/evidence/holdout_receipt.json`) before reading any holdout row. A
+  completed receipt cannot be reused. A failed attempt can be retried only with a stated reason, which the
+  receipt keeps. The development rows of the evaluation frame must equal the frozen development features.
+
+**Order of work.**
+1. Stop the capture and set `CAPTURE_END`.
+2. Run `scripts/final_dev.sh`.
+3. Review the spec.
+4. Commit.
+5. Evaluate the holdout.
+6. Final commit with the results.
+
+A rehearsal on the development data available on 4 Dec (to 2 Dec 23:06) checks the code path first. Its numbers
+are not evidence and do not change these choices.
+
+### 2026-12-04: capture stopped; capture end and holdout boundary fixed (engineering)
+
+- **Stop:** at my request, the three collectors were stopped with SIGTERM at 17:33:50.38 UTC. Each logged
+  `run_stop` as `stopped`, with nothing left unwritten.
+- **Capture end:** all four required Binance streams have data up to 17:33:50.1–.4 UTC, so
+  `CAPTURE_END = 2026-12-04 17:33:50 UTC`. That end was read from the last files' Parquet statistics only; no
+  holdout values were loaded.
+- **Holdout:** it starts at 2026-12-03 21:13:23.2 UTC and runs 20 h 20 m 26.8 s.
+- **Development data:** everything before that start, minus the label purge at each horizon.
+- **Quality:** coverage with all four streams up is 98.025% of the 101 h 42 m 14 s window, about 99.7 h, so the
+  72 h requirement is met on captured time. Exact aggTrade loss is 102,617 spot and 158,100 perp ids. The report is
+  in `docs/evidence/data_quality.md`.
+
+### 2026-12-04: final development results and frozen selection (before the holdout is read)
+
+**Run.** `scripts/final_dev.sh` ran from 17:37 to 18:09 UTC. All 152 tests passed. Out-of-sample rows: 236,982 at
+5 s and 236,911 at 30 s. The selection was frozen by the rule from the protocol entry above, and the result is in
+`docs/evidence/final_spec.json` (code fingerprint `ad96825…`).
+
+**R² against zero, pooled over the 5 development folds:**
+
+| Model | 5 s | 30 s |
+|---|---:|---:|
+| ridge_basic | 0.01825 | 0.00612 |
+| ridge_ref | 0.01860 | 0.00617 |
+| ridge_full | 0.01814 | 0.00344 |
+| res_lgbm | 0.01486 | 0.00480 |
+
+**Selection:**
+- **5 s: ridge_ref.** It beats ridge_basic in 4 of 5 folds, with a 95% interval of [0.0015, 0.0091]. Neither
+  ridge_full nor res_lgbm improves on it.
+- **30 s: ridge_basic.** ridge_ref is positive in 4 of 5 folds, but its interval [−0.0024, 0.0096] includes
+  zero. No later candidate improves on ridge_basic.
+
+**H1 is falsified at both horizons** by entry 1's rule:
+- Neither ridge_full nor res_lgbm beats ridge_basic in at least 4/5 folds with an interval above zero.
+- The depth group's permutation importance is not above zero.
+
+**Regime.** From about 05:00 UTC on 3 December activity rose sharply:
+- message rates rose 3–5×;
+- the standard deviation of 5 s returns rose from about 2 bp to 6–8 bp;
+- BTC fell from about 59,300 to 52,500 USDT, on spot and perp together;
+- the median spread stayed at one tick, but the widest 1% of spreads grew several-fold;
+- feed latency was normal and no sampled quote was crossed, so it is a real market move, not bad data.
+
+That period is fold 5. There every model's R² is low; the baseline's is 0.0086 at 5 s. Squared-error weighting
+lets fold 5 dominate the pooled numbers and several of the comparisons.
+
+The holdout (from 21:13 UTC on 3 December) starts inside this period. Nothing in the protocol is changed in
+response. The evaluator's four equal-time holdout segments will show whether the regime persists.

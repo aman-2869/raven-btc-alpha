@@ -33,6 +33,8 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from research.labels import check_clock
+
 BASIS_LOOKBACK = 300
 FEATURES = ["qi_spot", "qi_perp", "ofi_spot_5s", "flow_spot_5s", "flow_spot_30s", "flow_perp_5s",
             "ret_spot_5s", "ret_spot_30s", "ret_perp_5s", "basis_dev"]
@@ -56,6 +58,7 @@ def past_return(mid: pd.Series, w: int) -> pd.Series:
 
 def build(grid: pd.DataFrame) -> pd.DataFrame:
     """The baseline feature matrix, one row per grid second (NaN where a window is not yet full)."""
+    check_clock(grid.index)
     g = grid
     f = pd.DataFrame(index=g.index)
     f["qi_spot"] = queue_imbalance(g["spot_bid_qty"], g["spot_ask_qty"])
@@ -97,7 +100,7 @@ def wmean(x: pd.Series, w: int) -> pd.Series:
 def _imb(a: pd.Series, b: pd.Series) -> pd.Series:
     """(a - b) / (a + b), 0 when both are 0."""
     tot = a + b
-    return ((a - b) / tot.where(tot > 0)).fillna(0.0)
+    return ((a - b) / tot.where(tot > 0)).where(tot != 0, 0.0)
 
 
 def levy_area(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
@@ -106,8 +109,15 @@ def levy_area(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
     A = 1/2 * sum_{n=s+1..e} [(x_{n-1} - x_s) dy_n - (y_{n-1} - y_s) dx_n], with s = e - w.
     Positive when x moved first and y followed. Computed with prefix sums in O(N).
     """
-    x = np.asarray(x, dtype=float) - x[0]
-    y = np.asarray(y, dtype=float) - y[0]
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    valid = np.isfinite(x) & np.isfinite(y)
+    if not valid.any():
+        return np.full(len(x), np.nan)
+    # Missing prefixes must not be backfilled from a future quote. Prefix sums
+    # use zero placeholders, then windows touching a missing point are masked.
+    first = np.flatnonzero(valid)[0]
+    x = np.where(valid, x - x[first], 0.0)
+    y = np.where(valid, y - y[first], 0.0)
     dx, dy = np.diff(x, prepend=x[0]), np.diff(y, prepend=y[0])
     P = np.cumsum(np.concatenate([[0.0], x[:-1]]) * dy)  # sum of x_{n-1} dy_n
     Q = np.cumsum(np.concatenate([[0.0], y[:-1]]) * dx)
@@ -115,6 +125,8 @@ def levy_area(x: np.ndarray, y: np.ndarray, w: int) -> np.ndarray:
     e = np.arange(w, len(x))
     s = e - w
     out[e] = 0.5 * ((P[e] - P[s]) - x[s] * (y[e] - y[s]) - (Q[e] - Q[s]) + y[s] * (x[e] - x[s]))
+    bad = np.r_[0, np.cumsum(~valid)]
+    out[e[(bad[e + 1] - bad[s]) != 0]] = np.nan
     return out
 
 
@@ -126,9 +138,9 @@ def fine_features(g100: pd.DataFrame, steps_per_second: int = 10) -> pd.DataFram
       > 0 means flow came first.
     * corr_ps_30s: correlation of 100 ms perp and spot mid returns over the last 30 s.
     """
-    xs = 1e4 * np.log(g100["spot_mid"].astype(float).ffill().bfill().to_numpy())
-    xp = 1e4 * np.log(g100["perp_mid"].astype(float).ffill().bfill().to_numpy())
-    d1 = (g100["spot_bid_qty"] + g100["spot_ask_qty"]).astype(float).ffill().bfill()
+    xs = 1e4 * np.log(g100["spot_mid"].astype(float).ffill().to_numpy())
+    xp = 1e4 * np.log(g100["perp_mid"].astype(float).ffill().to_numpy())
+    d1 = (g100["spot_bid_qty"] + g100["spot_ask_qty"]).astype(float).ffill()
     d1m = d1.rolling(10 * steps_per_second, min_periods=1).mean().to_numpy()  # trailing 10 s mean: a near-empty
     co = np.cumsum(np.nan_to_num(g100["spot_ofi"].astype(float).to_numpy() / d1m))  # queue must not explode the ratio
     out = pd.DataFrame(index=g100.index)
@@ -148,6 +160,7 @@ def fine_features(g100: pd.DataFrame, steps_per_second: int = 10) -> pd.DataFram
 
 def build_all(g: pd.DataFrame, g100: pd.DataFrame | None = None) -> pd.DataFrame:
     """The full approved feature set on the 1 s grid (see FAMILY for the family of each column)."""
+    check_clock(g.index)
     f = pd.DataFrame(index=g.index)
     d1s, d1p = g["spot_bid_qty"] + g["spot_ask_qty"], g["perp_bid_qty"] + g["perp_ask_qty"]
     d1s5, d1p5 = wmean(d1s, 5), wmean(d1p, 5)
@@ -175,9 +188,11 @@ def build_all(g: pd.DataFrame, g100: pd.DataFrame | None = None) -> pd.DataFrame
         f[f"ofi_perp_{w}s"] = ss(window_sum(g["perp_ofi"], w))
     vol5 = window_sum(g["spot_trade_buy_qty"] + g["spot_trade_sell_qty"], 5)
     f["ofi_per_vol_spot_5s"] = ofi5 / np.maximum(vol5, 0.01)
-    avgd = wmean(g["depth_spot_avgdepth"], 5)
-    for k in range(1, 11):  # per-level OFI from the 10-level book, depth-normalised (Xu, Gould & Howison 2018)
-        f[f"mlofi_{k}_5s"] = window_sum(g[f"depth_spot_mlofi_{k}"], 5) / avgd
+    book = "depth_spot_avgdepth" in g  # the reconstructed 10-level books are optional (BOOK_FAMILIES)
+    if book:
+        avgd = wmean(g["depth_spot_avgdepth"], 5)
+        for k in range(1, 11):  # per-level OFI from the 10-level book, depth-normalised (Xu, Gould & Howison 2018)
+            f[f"mlofi_{k}_5s"] = window_sum(g[f"depth_spot_mlofi_{k}"], 5) / avgd
 
     # F3 trade flow
     sflow = g["spot_trade_buy_qty"] - g["spot_trade_sell_qty"]
@@ -210,12 +225,13 @@ def build_all(g: pd.DataFrame, g100: pd.DataFrame | None = None) -> pd.DataFrame
     f["resil_spot_5s"] = np.log1p(window_sum(g["spot_repl_bid"] + g["spot_repl_ask"], 5) / np.maximum(vol5, 0.01))
 
     # F5 10-level book (last valid book row at or before t)
-    for c in ("dimb3", "dimb10", "dimbw", "conc_bid", "conc_ask", "fairdev"):
-        f[f"{c}_spot"] = g[f"depth_spot_{c}"]
-    for c in ("slope_bid", "slope_ask", "span_bid", "span_ask"):
-        f[f"{c}_spot"] = np.log(g[f"depth_spot_{c}"].clip(lower=1e-9))
-    for c in ("dimb3", "dimb10", "fairdev"):
-        f[f"{c}_perp"] = g[f"depth_perp_{c}"]
+    if book:
+        for c in ("dimb3", "dimb10", "dimbw", "conc_bid", "conc_ask", "fairdev"):
+            f[f"{c}_spot"] = g[f"depth_spot_{c}"]
+        for c in ("slope_bid", "slope_ask", "span_bid", "span_ask"):
+            f[f"{c}_spot"] = np.log(g[f"depth_spot_{c}"].clip(lower=1e-9))
+        for c in ("dimb3", "dimb10", "fairdev"):
+            f[f"{c}_perp"] = g[f"depth_perp_{c}"]
 
     # F6 spot-perp price discovery (and Bybit)
     lms, lmp = np.log(g["spot_mid"]), np.log(g["perp_mid"])
@@ -232,9 +248,11 @@ def build_all(g: pd.DataFrame, g100: pd.DataFrame | None = None) -> pd.DataFrame
     f["ofi_perp_lag1_2"] = ss(g["perp_ofi"].shift(1))
     f["ofi_perp_lag2_5"] = ss(window_sum(g["perp_ofi"], 3).shift(2))
     for v in ("bybit_spot", "bybit_perp"):
+        # Bybit is optional and does not select rows. Before its first quote (its collector started about
+        # 3 h after the Binance capture) nothing is known: 0 means no move and a balanced queue.
         lm = np.log(g[f"{v}_mid"])
-        f[f"ret_{v}_5s"] = 1e4 * (lm - lm.shift(5))
-        f[f"qi_{v}"] = queue_imbalance(g[f"{v}_bid_qty"], g[f"{v}_ask_qty"])
+        f[f"ret_{v}_5s"] = (1e4 * (lm - lm.shift(5))).fillna(0.0)
+        f[f"qi_{v}"] = queue_imbalance(g[f"{v}_bid_qty"], g[f"{v}_ask_qty"]).fillna(0.0)
     f["relint_30s"] = np.log((window_sum(g["perp_trade_trades"], 30) + 1) / (window_sum(g["spot_trade_trades"], 30) + 1))
 
     # F10 path signatures (and the 100 ms correlation, F6), from the 100 ms grid
@@ -269,3 +287,7 @@ for _fam, _cols in {
     FAMILY.update({c: _fam for c in _cols})
 FULL_FEATURES = list(FAMILY)
 MLOFI = [c for c, fam in FAMILY.items() if fam == "F2_mlofi"]  # reduced by PCA inside each training fold
+# Families that need the reconstructed 10-level books (optional depth collector). The final experiment
+# (DECISIONS.md, 4 Dec) leaves them out: their historical invalid markers could not be audited in time.
+BOOK_FAMILIES = ("F2_mlofi", "F5_depth")
+BBO_FEATURES = [c for c in FULL_FEATURES if FAMILY[c] not in BOOK_FAMILIES]

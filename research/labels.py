@@ -6,8 +6,9 @@ seconds; rows are only dropped afterwards.
 
 Gap rule: a label is defined only if the spot quote is fresh (not stale) at
 every grid second from t to t+h. A row is usable for modelling only if every
-grid second from t - lookback to t + h is valid on all four streams, so neither
-the features nor the label read across a gap.
+grid second from t - lookback to t is valid on input streams. Only spot BBO
+freshness is required after t, for the label. Future optional-feed failures do
+not select the scoring sample.
 """
 
 from __future__ import annotations
@@ -16,6 +17,13 @@ import numpy as np
 import pandas as pd
 
 HORIZONS = (5, 30)
+
+
+def check_clock(index: pd.Index) -> None:
+    """Row shifts are seconds only on a complete, increasing integer-second grid."""
+    t = index.to_numpy()
+    if not np.issubdtype(t.dtype, np.integer) or (len(t) > 1 and not np.all(np.diff(t) == 1)):
+        raise ValueError("labels and rolling features require a complete integer-second grid")
 
 
 def _all_ok_forward(ok: np.ndarray, width: int) -> np.ndarray:
@@ -35,22 +43,31 @@ def _all_ok_backward(ok: np.ndarray, width: int) -> np.ndarray:
 
 def labels(grid: pd.DataFrame, h: int, mid: str = "spot_mid", stale: str = "spot_stale") -> pd.Series:
     """y_h in basis points, NaN where the spot quote is stale anywhere in [t, t+h]."""
+    check_clock(grid.index)
+    if type(h) is not int or h <= 0:
+        raise ValueError("h must be a positive integer number of seconds")
     lm = np.log(grid[mid].to_numpy())
     y = np.full(len(lm), np.nan)
-    y[:-h] = 1e4 * (lm[h:] - lm[:-h])
+    if h < len(lm):
+        y[:-h] = 1e4 * (lm[h:] - lm[:-h])
     y[~_all_ok_forward(~grid[stale].to_numpy(), h)] = np.nan
     return pd.Series(y, index=grid.index, name=f"y{h}")
 
 
 def usable(grid: pd.DataFrame, h: int, lookback: int) -> pd.Series:
-    """True where every stream is valid at every grid second in [t - lookback, t + h], and the books are fresh at t.
+    """Input history is fresh through t; spot labels are fresh through t+h.
 
-    ``valid`` covers the best bid/ask and trade streams. ``depth_ok`` (10-level books, when the
-    grid has them) is required at t only: book resyncs are short and frequent, and applying a
-    300 s lookback to each would discard a large share of the sample.
+    Depth must be valid for the five-second MLOFI window. Longer depth outages
+    are excluded locally rather than imposing the baseline's 300-second window.
     """
-    ok = grid["valid"].to_numpy()
-    m = _all_ok_forward(ok, h) & _all_ok_backward(ok, lookback)
+    check_clock(grid.index)
+    if type(h) is not int or h <= 0 or type(lookback) is not int or lookback < 0:
+        raise ValueError("h must be positive and lookback non-negative integer seconds")
+    ok = grid["valid"].to_numpy(dtype=bool)
+    # Future input-feed outages cannot decide whether a prediction at t is scored.
+    target_ok = ~grid["spot_stale"].to_numpy(dtype=bool)
+    m = _all_ok_forward(target_ok, h) & _all_ok_backward(ok, lookback)
     if "depth_ok" in grid:
-        m &= grid["depth_ok"].to_numpy(dtype=bool)
+        # The depth-normalised MLOFI features use a five-second book window.
+        m &= _all_ok_backward(grid["depth_ok"].to_numpy(dtype=bool), 4)
     return pd.Series(m, index=grid.index, name=f"usable{h}")

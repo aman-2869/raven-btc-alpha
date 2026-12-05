@@ -38,7 +38,9 @@ ROOT = Path(__file__).resolve().parents[1]
 RAW = ROOT / "data" / "raw"
 
 CAPTURE_START = pd.Timestamp("2026-11-30 11:51:36", tz="UTC")  # start of the long run (README)
-CAPTURE_END: pd.Timestamp | None = None  # set when the long capture is stopped
+# The long capture was stopped with SIGTERM at 17:33:50.38 UTC on 4 Dec. All four required streams have data up to
+# 17:33:50.1-.4, so the capture end is that whole second.
+CAPTURE_END: pd.Timestamp | None = pd.Timestamp("2026-12-04 17:33:50", tz="UTC")
 HOLDOUT_FRACTION = 0.2
 # The capture may not stop before this time (72 h captured plus the lost time, README "Target").
 # Until CAPTURE_END is set, the holdout cannot start before
@@ -90,6 +92,8 @@ def files(channel: str, venue: str, start_us: int, end_us: int, root: Path = RAW
     """Completed part files whose hour partition overlaps [start_us, end_us), oldest first."""
     out = []
     for f in list_files(root, venue, channel):
+        if "symbol=BTCUSDT" not in f.parts:
+            continue
         m = _PART.search(f.as_posix())
         if m is None:
             continue

@@ -1,0 +1,304 @@
+{
+ "created_utc": "2026-12-04T18:09:19.366654+00:00",
+ "code": "ad96825659cf01239e5f46ca895393673a6995dc49a55f82ba3cc7f7ae008169",
+ "features": {
+  "path": "data/derived/features_1796039496_1796332403.parquet",
+  "id": "6e398dfd311f4ff9a44deb5c9218631b",
+  "columns": [
+   "qi_spot",
+   "qi_perp",
+   "logd1_spot",
+   "logd1_perp",
+   "tmid_spot",
+   "tmid_perp",
+   "dqi_spot_5s",
+   "dqi_perp_5s",
+   "dlogd1_spot_5s",
+   "dlogd1_perp_5s",
+   "age_spot",
+   "age_perp",
+   "spread_perp",
+   "ofi_spot_1s",
+   "ofi_spot_5s",
+   "ofi_spot_30s",
+   "ofi_depth_spot_5s",
+   "ofi_pos_spot_5s",
+   "ofi_neg_spot_5s",
+   "ofi_perp_1s",
+   "ofi_perp_5s",
+   "ofi_per_vol_spot_5s",
+   "flow_spot_5s",
+   "flow_spot_30s",
+   "flow_perp_5s",
+   "vimb_spot_5s",
+   "vimb_spot_30s",
+   "cimb_spot_5s",
+   "cimb_spot_30s",
+   "ntr_spot_5s",
+   "ntr_spot_30s",
+   "vwapdev_spot_5s",
+   "vwapdev_spot_30s",
+   "vimb_perp_5s",
+   "ntr_perp_5s",
+   "aggr_depth_spot_5s",
+   "run_spot",
+   "large_net_spot_30s",
+   "avgsize_spot_30s",
+   "depl_bid_spot_5s",
+   "depl_ask_spot_5s",
+   "repl_bid_spot_5s",
+   "repl_ask_spot_5s",
+   "cancel_bid_spot_5s",
+   "cancel_ask_spot_5s",
+   "upd_spot_5s",
+   "deplimb_spot_5s",
+   "depl_bid_perp_5s",
+   "depl_ask_perp_5s",
+   "repl_bid_perp_5s",
+   "repl_ask_perp_5s",
+   "cancel_bid_perp_5s",
+   "cancel_ask_perp_5s",
+   "upd_perp_5s",
+   "deplimb_perp_5s",
+   "disagree_spot",
+   "logd1_std_spot_30s",
+   "resil_spot_5s",
+   "ret_spot_1s",
+   "ret_spot_5s",
+   "ret_spot_30s",
+   "ret_perp_1s",
+   "ret_perp_30s",
+   "ret_perp_lag1_2",
+   "ret_perp_lag2_5",
+   "dbasis_5s",
+   "basis_dev",
+   "basis_z",
+   "pflow_sdepth_5s",
+   "ofi_perp_lag1_2",
+   "ofi_perp_lag2_5",
+   "ret_bybit_spot_5s",
+   "qi_bybit_spot",
+   "ret_bybit_perp_5s",
+   "qi_bybit_perp",
+   "relint_30s",
+   "corr_ps_30s",
+   "area_ps_10s",
+   "area_os_10s",
+   "area_ps_30s",
+   "area_os_30s"
+  ]
+ },
+ "capture_start": "2026-11-30 11:51:36+00:00",
+ "capture_end": "2026-12-04 17:33:50+00:00",
+ "holdout_start": "2026-12-03 21:13:23.200000+00:00",
+ "candidates": [
+  "ridge_basic",
+  "ridge_ref",
+  "ridge_full",
+  "res_lgbm"
+ ],
+ "baseline": "ridge_basic",
+ "rule": "Per horizon, start from ridge_basic. For each later candidate in the order ridge_basic < ridge_ref < ridge_full < res_lgbm, switch to it if it improves on the current choice: paired squared-error gain > 0 in at least 4 of the 5 development folds and the gap-aware 5-minute block-bootstrap 95% interval above zero.",
+ "selected": {
+  "5": "ridge_ref",
+  "30": "ridge_basic"
+ },
+ "development": {
+  "5": {
+   "n_oos": 236982,
+   "r2_zero": {
+    "ridge_basic": 0.018248909581452977,
+    "ridge_ref": 0.018604841946986528,
+    "ridge_full": 0.018136710786957333,
+    "res_lgbm": 0.014857250132991107
+   },
+   "selection_steps": [
+    {
+     "candidate": "ridge_ref",
+     "vs": "ridge_basic",
+     "mean_gain": 0.005265151700682052,
+     "ci_lo": 0.0015419525965055737,
+     "ci_hi": 0.009106840592678713,
+     "folds_positive": 4,
+     "by_fold": {
+      "1": -0.01004041096787312,
+      "2": 0.007929549581516884,
+      "3": 0.009750972102373311,
+      "4": 0.004880801732711652,
+      "5": 0.011839200463689555
+     },
+     "r2_gain": 0.0003559323655334688,
+     "improves": true
+    },
+    {
+     "candidate": "ridge_full",
+     "vs": "ridge_ref",
+     "mean_gain": -0.006924859361062658,
+     "ci_lo": -0.02479801189888212,
+     "ci_hi": 0.010272293038164206,
+     "folds_positive": 1,
+     "by_fold": {
+      "1": -0.0007601897548337296,
+      "2": -0.0024631340313353033,
+      "3": -0.006355885055409315,
+      "4": 0.008920584628655828,
+      "5": -0.03297951462501863
+     },
+     "r2_gain": -0.0004681311600291265,
+     "improves": false
+    },
+    {
+     "candidate": "res_lgbm",
+     "vs": "ridge_ref",
+     "mean_gain": -0.055436485477646305,
+     "ci_lo": -0.10625400807430067,
+     "ci_hi": -0.0066424636284913435,
+     "folds_positive": 0,
+     "by_fold": {
+      "1": -7.746675136114574e-05,
+      "2": -0.0063016849743355976,
+      "3": -0.008780637852268238,
+      "4": -0.00516972116203642,
+      "5": -0.24913676823949144
+     },
+     "r2_gain": -0.0037475918139954797,
+     "improves": false
+    }
+   ],
+   "h1": {
+    "ridge_full_vs_ridge_basic": {
+     "mean_gain": -0.0016597076603806086,
+     "ci_lo": -0.02016046711614749,
+     "ci_hi": 0.015982158059941288,
+     "folds_positive": 3,
+     "by_fold": {
+      "1": -0.01080060072270685,
+      "2": 0.00546641555018158,
+      "3": 0.003395087046963995,
+      "4": 0.013801386361367478,
+      "5": -0.02114031416132908
+     },
+     "r2_gain": -0.00011219879449565785,
+     "improves": false
+    },
+    "res_lgbm_vs_ridge_basic": {
+     "mean_gain": -0.05017133377696425,
+     "ci_lo": -0.1000901104084708,
+     "ci_hi": -0.0020343227700097576,
+     "folds_positive": 2,
+     "by_fold": {
+      "1": -0.010117877719234265,
+      "2": 0.0016278646071812889,
+      "3": 0.0009703342501050735,
+      "4": -0.00028891942932476644,
+      "5": -0.23729756777580183
+     },
+     "r2_gain": -0.003391659448462011,
+     "improves": false
+    },
+    "falsified": true,
+    "enhanced_share_of_boosting_gain": null,
+    "depth_permutation_above_zero": false
+   },
+   "attribution_report": "reports/h1_attribution_h5.json"
+  },
+  "30": {
+   "n_oos": 236911,
+   "r2_zero": {
+    "ridge_basic": 0.00612461598055325,
+    "ridge_ref": 0.006168409172800149,
+    "ridge_full": 0.0034367552558621783,
+    "res_lgbm": 0.00480043245960271
+   },
+   "selection_steps": [
+    {
+     "candidate": "ridge_ref",
+     "vs": "ridge_basic",
+     "mean_gain": 0.0040041247175319405,
+     "ci_lo": -0.0023519110068376567,
+     "ci_hi": 0.009610265333872258,
+     "folds_positive": 4,
+     "by_fold": {
+      "1": 0.013846039067076394,
+      "2": -0.001833086026754463,
+      "3": 0.006884303492439803,
+      "4": 0.002351725627421642,
+      "5": 2.2477451475343057e-05
+     },
+     "r2_gain": 4.3793192246704584e-05,
+     "improves": false
+    },
+    {
+     "candidate": "ridge_full",
+     "vs": "ridge_basic",
+     "mean_gain": -0.24575805080364793,
+     "ci_lo": -0.6242691497861416,
+     "ci_hi": 0.10856410773248881,
+     "folds_positive": 1,
+     "by_fold": {
+      "1": -0.7359373929871904,
+      "2": 0.002366887659593385,
+      "3": -0.022097303209991516,
+      "4": -0.013126544518510147,
+      "5": -0.5204289673262208
+     },
+     "r2_gain": -0.0026878607246912495,
+     "improves": false
+    },
+    {
+     "candidate": "res_lgbm",
+     "vs": "ridge_basic",
+     "mean_gain": -0.12107352067228475,
+     "ci_lo": -0.6621601094817309,
+     "ci_hi": 0.45527596295260225,
+     "folds_positive": 1,
+     "by_fold": {
+      "1": -0.14302085641493534,
+      "2": 0.008226786221714955,
+      "3": -0.006517852513675995,
+      "4": -0.06316652712468632,
+      "5": -0.40300576933991517
+     },
+     "r2_gain": -0.001324183520950589,
+     "improves": false
+    }
+   ],
+   "h1": {
+    "ridge_full_vs_ridge_basic": {
+     "mean_gain": -0.24575805080364793,
+     "ci_lo": -0.6242691497861416,
+     "ci_hi": 0.10856410773248881,
+     "folds_positive": 1,
+     "by_fold": {
+      "1": -0.7359373929871904,
+      "2": 0.002366887659593385,
+      "3": -0.022097303209991516,
+      "4": -0.013126544518510147,
+      "5": -0.5204289673262208
+     },
+     "r2_gain": -0.0026878607246912495,
+     "improves": false
+    },
+    "res_lgbm_vs_ridge_basic": {
+     "mean_gain": -0.12107352067228475,
+     "ci_lo": -0.6621601094817309,
+     "ci_hi": 0.45527596295260225,
+     "folds_positive": 1,
+     "by_fold": {
+      "1": -0.14302085641493534,
+      "2": 0.008226786221714955,
+      "3": -0.006517852513675995,
+      "4": -0.06316652712468632,
+      "5": -0.40300576933991517
+     },
+     "r2_gain": -0.001324183520950589,
+     "improves": false
+    },
+    "falsified": true,
+    "enhanced_share_of_boosting_gain": null,
+    "depth_permutation_above_zero": false
+   },
+   "attribution_report": "reports/h1_attribution_h30.json"
+  }
+ }
+}

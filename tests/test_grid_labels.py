@@ -102,7 +102,7 @@ def test_features_are_causal():
     f1 = F.build(g)
     t = T0 + 1200
     g2 = g.copy()
-    num = g2.columns[g2.dtypes == float]
+    num = g2.select_dtypes(include="floating").columns
     g2.loc[t + 1:, num] = g2.loc[t + 1:, num] * 1.5 + 7  # change everything after t
     f2 = F.build(g2)
     pd.testing.assert_frame_equal(f1.loc[:t], f2.loc[:t])
@@ -131,7 +131,8 @@ def test_ridge_fits_preprocessing_on_training_rows_only():
     assert np.abs(Ridge(1e6).fit(X, y).coef_).max() < 1e-3  # heavy penalty shrinks to zero
 
 
-def test_loader_refuses_data_past_the_earliest_holdout_start():
+def test_loader_refuses_data_past_the_earliest_holdout_start(monkeypatch):
+    monkeypatch.setattr(D, "CAPTURE_END", None)
     h = D.holdout_start()
     assert D.CAPTURE_END is None and h == D.CAPTURE_START + (D.EARLIEST_CAPTURE_END - D.CAPTURE_START) * 0.8
     with pytest.raises(ValueError, match="holdout"):

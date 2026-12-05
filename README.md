@@ -1,122 +1,307 @@
-<!-- Fill in before submission: full name and email must be the first lines (brief §6). -->
-**Name:** _<Full Name>_  
-**Email:** _<email>_
+**Name:** Aman Mehta  
+**Email:** am3826@ic.ac.uk
 
-# BTC Short-Horizon Alpha (Raven Trading challenge)
+# BTC short-horizon alpha
 
-Live capture of Binance BTCUSDT spot and USDⓈ-M perpetual market data, followed (later) by forecasts of the spot
-mid-price log return 5 s and 30 s ahead, with an honest evaluation.
+Live Binance BTCUSDT spot and USDⓈ-M perpetual capture, followed by forecasts of
+spot mid-price log returns 5 and 30 seconds ahead. Headline targets use a complete
+one-second grid on local receive time and returns in basis points.
 
-**Status (30 Nov 2026, 14:50 UTC):**
-* Mandatory BBO/trade capture has been running since 11:51:36 UTC (run `20261130T115136Z-ad73`). An earlier run
-  starting at 11:23 UTC captured nothing because of a TLS trust-store bug; that bug is fixed and documented.
-* The optional depth capture (spot and perp local books) has been running since 12:01:36 UTC.
-* An optional Bybit capture (BTCUSDT spot and perp, best bid/ask and trades) has been running since 14:46:47 UTC,
-  for cross-exchange comparison. It is not part of the required dataset.
-* As of 3 Dec 2026, modelling has been done on development data only (everything before 2 Dec 23:06 UTC). Results
-  for ridge, LightGBM, XGBoost, CatBoost and ridge + residual boosting are in DECISIONS.md, and a full account for
-  reviewers is in [docs/review_dossier.md](docs/review_dossier.md). **The frozen holdout has not been read.** The
-  GRU stage (the H2 test) has not been run.
-* Git history starts on 3 Dec 2026, after the tabular models were run. DECISIONS.md entry 1 (the hypothesis and
-  its falsification rules) was accepted on 2 Dec before any Stage 3 model was fitted, but the history cannot show
-  that ordering.
+**Status, 3 December 2026:** the implementation has undergone a correctness audit.
+Several bugs affected the earlier experiments, so the historical scores in
+`DECISIONS.md` and the old generated reports are superseded and
+must not be presented as validated findings. See [the audit](docs/AUDIT.md) for
+findings, fixes, verification and remaining limitations. The audit did not read
+or evaluate the frozen holdout. The final model has not been selected here.
 
-## Repository layout
+## Run
 
-| Path | What |
-|---|---|
-| `collector/` | live WebSocket → Parquet collector; runbook and design notes in [collector/README.md](collector/README.md) |
-| `tests/` | unit tests (no network): parsers (Binance and Bybit), routing, atomic writes, reconnect/silence watchdog, depth books, quality report, research data loader |
-| `research/` | importable research pipeline: loader with a frozen-holdout guard, 1 s and 100 ms grids, labels, the 10 baseline features and the full approved set of 104 (`python -m research.build_features`), purged walk-forward, ridge, LightGBM, XGBoost and CatBoost, residual boosting, metrics, attribution
-(`python -m research.tabular`, `research.residual`, `research.attribution`; `scripts/full_rerun.sh` runs everything).
-Tested. |
-| `docs/` | `stage1_feature_consultation.md`: feature catalogue and modelling plan awaiting decisions |
-| `notebooks/` | `01_explore_binance.ipynb`: exploration of the Binance capture (tables and charts, no modelling) · `btc_short_horizon.ipynb`: narrative notebook (skeleton) |
-| `data/raw/` | captured Binance data (git-ignored); `data/depth/` and `data/bybit/` hold the optional captures · `data/sample/`: small committed sample (to come) |
-| `logs/` | runtime logs, health and event journals (git-ignored) |
-| `DECISIONS.md`, `AI_USAGE.md` | decision log and AI-usage log |
-
-## Quick start
+Python 3.12 is the tested runtime. On macOS the tree libraries require an OpenMP
+runtime, normally installed with `brew install libomp`. This workstation already
+has library paths patched to its existing PyTorch OpenMP copy; a fresh installation
+should use the standard runtime. PyTorch is not a project dependency.
 
 ```bash
-python3 -m venv .venv && source .venv/bin/activate
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pytest -q
-caffeinate -i .venv/bin/python -m collector --output data/raw     # long capture (macOS)
-python -m collector.check --input data/raw --last-hours 1          # is data still arriving?
-python -m collector.depth --output data/depth --log-dir logs/depth # optional depth books, separate process
-python -m collector.check --input data/depth --depth --last-hours 1
-python -m collector.bybit --output data/bybit --log-dir logs/bybit # optional Bybit spot+perp, separate process
-python -m collector.check --input data/bybit --bybit --last-hours 1
-python -m collector.quality --input data/raw --logs logs --output reports/data_quality.md \
-    --start 2026-11-30T11:51:36.5Z  # long run only (see below)
+python -m research.sample
 ```
 
-On macOS, LightGBM and XGBoost need the OpenMP runtime: run `brew install libomp`, or (as on this machine, to
-avoid a system-wide install) point them at the copy PyTorch ships inside the venv:
+The sample is a small **derived** grid from one hour of development capture. It
+exercises features, labels, baseline fitting, chronological tuning and metrics.
+It does not reproduce the full experiment or replace the live capture. Its
+provenance and limitations are in [data/sample/README.md](data/sample/README.md).
 
 ```bash
-S=.venv/lib/python3.12/site-packages
-for L in $S/lightgbm/lib/lib_lightgbm.dylib $S/xgboost/lib/libxgboost.dylib; do
-  install_name_tool -add_rpath @loader_path/../../torch/lib "$L" && codesign --force -s - "$L"; done
+# Mandatory four-stream capture; leave running on a machine that will stay awake.
+python -m collector --output data/raw
+python -m collector.check --input data/raw --last-hours 1
+
+# Optional collectors are separate processes and output roots.
+python -m collector.depth --output data/depth --log-dir logs/depth
+python -m collector.bybit --output data/bybit --log-dir logs/bybit
+
+# Operational quality report; the start excludes the earlier smoke test.
+python -m collector.quality --input data/raw --logs logs \
+  --start 2026-11-30T11:51:36.5Z --output reports/data_quality.md
 ```
 
-`data/raw` also holds the 2-minute smoke test from 11:18 UTC, and `logs/events.jsonl` records the failed TLS run
-shutting down at 11:51:36.17. `--start` excludes both, so the report covers only the long run, which started at
-11:51:36.69. Without it, the report shows a false 31-minute "gap" (11:20–11:51) and 11,117 spot plus 17,022 perp
-aggTrade ids "missed" between the two runs.
+See [collector/README.md](collector/README.md) for endpoints, timestamp semantics,
+reconnection, order-book synchronization, disk use and shutdown. On a laptop,
+`caffeinate -i` prevents idle sleep but does not prevent lid-close sleep. Keep the
+machine awake and on mains power. Previously enabled `pmset disablesleep` must be
+restored by the operator when capture is finished; this audit changed no OS settings.
 
-## Capture
+## Final experiment
 
-Machine: personal MacBook (macOS 27.3, arm64), with sleep prevented by `caffeinate -i` and, since 14:47 UTC,
-`pmset disablesleep` (see below). It must stay on mains power: on battery it keeps running until the battery is
-empty, then shuts down. The long run started at **2026-11-30 11:51:36 UTC**.
+The final comparison and the single holdout evaluation are fixed in DECISIONS.md (4 December). In outline:
+- Inputs are best bid/ask only; the reconstructed 10-level books are left out.
+- There are four candidates: the baseline, the reference ridge, an enhanced ridge and a residual LightGBM.
+- The H1 test and the selection rule are written down before the run.
 
-Known gaps:
+```bash
+# After CAPTURE_END is set in research/data.py: rebuild features, fit the candidates on development data,
+# run the H1 attribution, regenerate the baseline evidence and sample, and freeze the selection.
+scripts/final_dev.sh
 
-1. **2026-11-30 13:19:19 → 14:01:06 UTC (~42 min), machine sleep**, on both collectors. The lid was closed while on
-   battery and macOS entered "Clamshell Sleep" (pmset log); `caffeinate -i` prevents idle sleep only, not lid-close
-   sleep. Both processes survived, detected the wall-clock jump and reconnected about 2 s after wake. Missed
-   aggTrade ids: 35,627 spot, 71,437 perp. Fix: `sudo pmset -a disablesleep 1`, confirmed active at 14:47 UTC with
-   the Mac on mains power. Undo it with `sudo pmset -a disablesleep 0` once the capture is finished.
-2. **2026-12-01 08:25:32 → 08:59:42 UTC (~34 min), loss of internet on this machine**, on all three collectors
-   (Binance and Bybit together, so not an exchange outage). The Mac had switched to battery at 08:20:39 and did not
-   sleep. Receives stalled at 08:23:28 and 08:24:47, then from 08:26 to 08:59 every reconnect failed with a DNS error
-   (`gaierror: nodename nor servname provided`). All collectors reconnected on their own at 08:59 UTC. Missed aggTrade
-   ids: 35,741 spot, 43,237 perp. The stalls of 10–30 s just before (08:23, 08:24) and after (09:03) skipped no
-   trade ids: the data arrived late but was not lost.
-3. **2026-12-01 10:50 → 11:45 UTC, intermittent internet on this machine** (Mac on battery, tethered to a phone
-   hotspot, then on another network). The same DNS failures hit all three collectors, and each recovered on its own.
-   Outages, all four Binance streams:
+# Optional dry run of the evaluation path on development data only (last 20% as a stand-in holdout).
+python -m research.final rehearse
 
-   | Outage (UTC) | Length |
-   |---|---|
-   | 10:50:23 → 10:51:49 | 1.4 min |
-   | 10:53:00 → 10:55:27 | 2.5 min |
-   | 10:59:33 → 11:01:00 | 1.5 min |
-   | 11:01:44 → 11:04:44 | about 2 min (perp best bid/ask only) |
-   | 11:04:46 → 11:08:02 | 3.3 min |
-   | 11:12:42 → 11:44:56 | 32.2 min |
+# The single holdout evaluation. It refuses to run unless the code and capture end match the frozen
+# spec, and it refuses a second run (docs/evidence/holdout_receipt.json).
+python -m research.final evaluate
+```
 
-   Missed aggTrade ids: 21,766 spot, 43,426 perp.
+## Development experiments
 
-Target: 72 h of *captured* time, so lost time is added to the end. At 11:45 UTC on 1 Dec, the quality report
-counted 2 h 00 m 41 s with at least one Binance stream in a gap (coverage 91.6% of 23 h 54 m). The earliest stop is
-therefore **2026-12-03 13:55 UTC**; 72 h elapsed would be 11:51 UTC. Any further gap pushes it later again. The
-capture is not complete until it has been verified with `collector.quality`.
+```bash
+# Required baseline, using only the four Binance streams.
+python -m research.baseline
 
-## Data-quality summary
+# Extended experiment: requires the optional Bybit data (and --depth the 10-level books).
+python -m research.build_features
+python -m research.tabular run --model all
+python -m research.residual run --lib all
+python -m research.tabular report
 
-_To come from `reports/data_quality.md` (Phase 2 quality report): volume, uptime, gaps, message rates, anomalies._
+# Optional, more expensive development analyses.
+python -m research.residual run --lib all --anchor ref
+python -m research.attribution
+python -m research.redundancy diagnose
+python -m research.redundancy run
+python -m research.redundancy report
+```
 
-## Findings and headline metrics
+`.venv/bin/python scripts/audit_smoke.py` runs the bounded engineering check using
+one captured development hour; outputs stay under `tmp/audit-smoke/`.
 
-_Not started._
+`scripts/full_rerun.sh` rebuilds the extended features, direct models, both
+residual anchors, attribution and the tabular report. It runs tests first. It
+excludes the redundancy study and final holdout evaluation. Generated results
+stay under ignored `data/derived/` and `reports/` directories.
 
-## What I would do with another week (ranked)
+Old feature files and prediction artifacts are deliberately rejected. Rebuild
+features and all compared models together. New Parquet artifacts carry a source
+code fingerprint, creation time, package versions and identity; prediction
+artifacts also record their input feature identity. Grid cache keys include raw
+file inventory and input roots. Raw captures are preserved; obsolete derived
+files and superseded reports were removed during submission cleanup.
 
-_To come._
+## Scientific protocol
 
-## What I'd change about what I did
+- The target is `1e4 * log(spot_mid(t+h) / spot_mid(t))`, with `h = 5, 30`.
+  The mid is the last BBO received at or before each grid point. Labels are
+  calculated before filtering rows; missing clock points cannot compress horizons.
+- Rolling features use past receive-time information only. A reconstructed depth
+  state is available at `ts_available`, which includes snapshot receipt. Invalid
+  book markers remain invalid until a valid state arrives. Float64 mid prices
+  preserve small BTC price moves on the 100 ms grid.
+- Baseline input history must be fresh over the preceding 300 seconds. Only spot
+  quote freshness is required after prediction time, for label construction.
+  Optional-feed outages in the future do not select which predictions are scored.
+  Five-second depth-flow windows require five seconds of valid depth.
+- Six equal-clock-time blocks give five expanding walk-forward tests. Training
+  labels end strictly before the next test block. Inner validation is also
+  chronological and purged. Screening, imputation, PCA and scaling fit on
+  inner-fitting rows during tuning, then refit on outer training rows.
+- Residual targets use chronological cross-fitting. Their initial warm-up block
+  is excluded. Tree and ensemble choices use an independent inner-validation
+  anchor, with no validation labels entering residual-fitting targets.
+- Report R² against zero, Pearson IC, conditional directional accuracy and its
+  threshold sensitivity, and RMSE in bp, for both horizons and across folds.
+  Bootstrap blocks use actual timestamps and never bridge gaps or fold boundaries.
+- Development folds have already informed feature and model choices. Their
+  confidence intervals are exploratory and do not correct the whole history of
+  model searches. Non-significance is not evidence that a mechanism is absent.
 
-_To come._
+This audit used the conservative development cutoff of **2 December 2026, 23:06:19.2 UTC**. Interpret it against
+that cutoff. `CAPTURE_END` has since been set to 4 December 17:33:50 UTC. The holdout, the final 20% by clock time,
+starts at 3 December 21:13:23.2 UTC.
+
+Final evaluation is a separate unfinished stage: verify capture coverage, select
+and freeze the model and all choices using development data, fix the capture
+endpoint, then evaluate the final holdout once as the last substantive commit.
+The development commands above cannot perform that evaluation. No commits, pushes
+or collaborator invitations were made by this audit.
+
+## Capture quality and interpretation
+
+The long capture began **30 November 2026, 11:51:36 UTC**. Recorded incidents
+include approximately 42 minutes of lid-close sleep on 30 November, 34 minutes
+of lost internet on 1 December, and intermittent outages around
+10:50–11:45 UTC on 1 December. The capture was stopped cleanly with SIGTERM at
+**4 December 2026, 17:33:50 UTC** (`CAPTURE_END`), with no unwritten messages.
+
+From the [final quality report](docs/evidence/data_quality.md):
+- The window is 101 h 42 m 14 s, and all four required streams were up together for **98.025%** of it, about
+  **99.7 h**. That clears the 72-hour requirement on captured time, not only on elapsed time.
+- Gaps longer than 10 s total about 1 h 56 m to 1 h 59 m per stream, three of them over 30 min.
+- Exact trade loss: 102,617 spot and 158,100 perp aggTrade ids were skipped.
+- No file is corrupt.
+
+The frozen holdout is the final 20% by clock time: **3 December 21:13:23.2 UTC to 4 December 17:33:50 UTC**
+(20 h 20 m).
+
+Elapsed time, fresh-stream coverage and uninterrupted capture are different
+quantities. Adding extra hours after an outage does not make the intervening
+record continuous. Disclose the gaps, the freshness threshold and the measured
+coverage. Local/exchange timestamp differences include clock skew and are not
+pure network latency.
+
+The corrected four-stream baseline was rerun on the full development period, which runs to the holdout start on
+3 December at 21:13 UTC:
+
+| Development metric | 5 s | 30 s |
+|---|---:|---:|
+| Out-of-sample rows | 236,982 | 236,911 |
+| R² against zero | 0.01825 | 0.00612 |
+| Pearson IC | 0.1356 | 0.0795 |
+| Conditional directional accuracy | 62.86% (|y| > 1 bp) | 56.04% (|y| > 3 bp) |
+| RMSE, bp | 3.8109 | 9.5327 |
+| Folds with positive R² | 5/5 | 5/5 |
+
+**Why these numbers are lower than the earlier ones.** The earlier figures (R² 0.0577 at 5 s, 0.0143 at 30 s)
+stopped at the conservative cutoff of 2 December 23:06 UTC.
+
+From about 05:00 UTC on 3 December the market was far more active:
+- message rates rose 3–5×;
+- the standard deviation of 5 s returns rose from about 2 bp to 6–8 bp;
+- BTC fell from about 59,300 to 52,500 USDT, on spot and perp together;
+- the median spread stayed at one tick, but the widest 1% of spreads grew several-fold;
+- feed latency was normal and no sampled quote was crossed, so this is a real market move, not a data error.
+
+That period is the new fold 5. In it:
+- the baseline's R² is 0.0086 at 5 s and 0.0041 at 30 s, against 0.03–0.07 and 0.009–0.017 in folds 1–4;
+- each row weighs in by its squared return, so fold 5 dominates the pooled R².
+
+The holdout starts inside this period.
+
+Source: [corrected baseline evidence](docs/evidence/baseline_ridge.md), with
+[machine-readable metrics](docs/evidence/baseline_ridge.json), generated by the
+baseline command above. The report also contains threshold sensitivity and fold details. These
+are exploratory development estimates after prior model searches. They are not
+holdout results. Extended-model comparisons and mechanism claims still require
+a corrected full rerun. One-hour smoke scores must not decide the hypothesis.
+Historical hypotheses, results and mistakes remain recorded in
+[DECISIONS.md](DECISIONS.md); assistance is disclosed in [AI_USAGE.md](AI_USAGE.md).
+Git history starts on 3 December, after initial modelling, and cannot prove
+that the hypothesis was committed before modelling.
+
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `collector/` | Public WebSocket capture, local books, typed Parquet, monitoring |
+| `research/` | Grids, causal features, labels, validation, models and reports |
+| `tests/` | Offline parser, durability and scientific regression tests |
+| `data/sample/` | Small derived development sample and provenance |
+| `notebooks/btc_short_horizon.ipynb` | Narrative and current limits of the evidence |
+| `docs/AUDIT.md` | Audit findings, corrections, verification and submission gaps |
+| `docs/stage1_feature_consultation.md` | Current implemented feature and model reference |
+| `docs/evidence/` | Corrected baseline metrics and supporting detail |
+
+## Remaining completion plan
+
+The recommended finish is a small, defensible comparison around the original
+depth-dependence question (H1). Additional architectures, the full model-library
+contest, the redundancy study and optional trading economics are not prerequisites
+for completion. Unfinished H2 work must be disclosed rather than represented as a
+result. Available research code is retained until this scope is frozen.
+
+1. **Verify the capture and freeze its endpoints.** Produce a fresh operational
+   quality summary from all four required streams: row counts, span, message
+   rates, gap intervals, anomalies and the definition of coverage. State honestly
+   whether the 72-hour requirement is met; elapsed time alone is insufficient.
+   Save a fixed capture manifest and the final 20% time boundary. Continue to use
+   the existing conservative development cutoff for selection; any intervening
+   time before the final holdout can remain an unused buffer.
+Status on 4 December:
+- **Done:** step 2 (best bid/ask inputs only) and the evaluator in step 4, which is `research/final.py`
+  with tests on synthetic data.
+- **Done:** step 1. The capture stopped at 17:33:50 UTC, `CAPTURE_END` is set, and the quality report is in
+  `docs/evidence/data_quality.md`.
+- **Done:** the step 3 run (`scripts/final_dev.sh`, 4 Dec 17:37–18:09 UTC). The frozen choice is in
+  `docs/evidence/final_spec.json`: `ridge_ref` at 5 s and `ridge_basic` at 30 s. H1 is falsified at both horizons
+  by entry 1's rule.
+- **Next:** step 4, the single holdout evaluation (`python -m research.final evaluate`).
+
+2. **Resolve input validity and settle one comparison.** Prefer a test of H1 using
+   best-level depth from the required BBO feeds. Use reconstructed deeper-book
+   features only after replaying their raw diffs/snapshots and verifying
+   availability, resets and invalid intervals on development data. If that audit
+   cannot be completed, omit those model inputs and disclose the limitation.
+3. **Rerun the chosen development experiment.** Compare the retained baseline,
+   a fixed enhanced ridge and one residual LightGBM on identical eligible rows at
+   both horizons. Fit all transformations inside chronological splits; include
+   the relevant feature-group ablation, actual-time block uncertainty, threshold
+   sensitivity and fold/day stability. Accept null or negative results. Choose
+   the simplest adequately supported model and freeze all choices before final
+   testing. Other study arms can then be removed from the final source tree.
+4. **Prepare the final evaluation before opening the holdout.** Implement and
+   test an isolated evaluator on synthetic fixtures: immutable experiment/data
+   identities, purged training labels, fixed models, both horizons in one run,
+   and a persistent receipt that prevents accidental repeat evaluation. The
+   current development commands intentionally do not support this stage.
+5. **Finish the package before the final evaluation.** Supply the actual name,
+   email and CV.pdf; complete the quality section, experiment narrative and AI
+   disclosure; preserve the true chronology in DECISIONS.md. Prune unused final
+   study arms after model selection. Verify tests, the narrative notebook and
+   the sample in an isolated checkout using the pinned dependencies. Check that
+   raw captures, logs, virtual environments, secrets and generated caches are
+   excluded from the submission.
+6. **Evaluate the final holdout once, last.** With the model and implementation
+   frozen, generate the final metrics, tables and charts together, and record
+   the result regardless of performance. Incorporate the result into the README
+   and notebook in the final substantive commit. Do not retune afterward. The
+   eventual repository invitation is a separate user action; this cleanup does
+   not publish the repository or invite anyone.
+
+Tests, parser fixtures, dependency files and current experiment evidence are part
+of a maintainable submission even though the brief does not enumerate each file.
+Local raw data and operational logs remain necessary until the experiment is
+finished, but are already excluded from version control. The personal `.venv`,
+`.git` and ignored editor settings are retained for ongoing work.
+
+## What I would do with another week
+
+1. Rebuild and evaluate the corrected development experiment, then freeze a small
+   model family before the single final holdout evaluation.
+2. Reconstruct historical depth from raw diffs and snapshots to audit every
+   availability and invalidity transition, including old collector versions.
+3. Collect more independent days and test stability under new market conditions.
+4. Add a break-even cost curve with explicit execution assumptions, position
+   overlap and costs per completed round trip. No tradable PnL claim is made here.
+
+## What I would change about what I did
+
+Keep the first committed experiment smaller, record the hypothesis before fitting,
+and test event-level prefix invariance before exploring many models. Build
+artifact provenance and nested preprocessing into the first pipeline. Keep
+historical results as evidence of the process, while clearly withdrawing results
+when their implementation is found to be wrong.
+
+Before submission, supply the real name/email above and `CV.pdf`, regenerate the
+quality summary and corrected headline metrics, and complete the single final
+holdout stage. Those personal and final research choices are not fabricated here.

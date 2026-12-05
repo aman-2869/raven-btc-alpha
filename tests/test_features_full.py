@@ -58,15 +58,17 @@ def test_cancels_by_receive_order():
     assert G.cancels_by_receive_order(qev, q["recv_seq"].to_numpy(), tr2, None)["cancel_bid"].sum() == 3.0
 
 
-def test_cancels_by_exchange_ms_are_known_when_all_messages_arrived():
+def test_late_trade_cannot_rewrite_an_earlier_cancellation_proxy():
     q = pd.DataFrame({"ts_local": [T0 * US - 900_000, T0 * US - 100_000], "recv_seq": [1, 2],
                       "bid_px": [100.0, 100.0], "bid_qty": [5.0, 2.0], "ask_px": [100.1, 100.1],
-                      "ask_qty": [1.0, 1.0], "ts_trade": [5_000, 7_000]})
-    tr = pd.DataFrame({"ts_local": [T0 * US + 50_000], "recv_seq": [3], "price": [100.0], "qty": [2.0],
-                       "is_buyer_maker": [True], "ts_trade": [7_000]})  # same exchange ms, received later
-    c = G.cancels_by_exchange_ms(G.quote_events(q), q["ts_trade"].to_numpy(), tr, US)
-    assert c["cancel_bid"].sum() == pytest.approx(1.0)
-    assert c.index.max() == T0 + 1  # assigned when the trade had arrived (after T0), not at the quote time
+                      "ask_qty": [1.0, 1.0]})
+    late = pd.DataFrame({"ts_local": [T0 * US + 50_000], "recv_seq": [3], "price": [100.0], "qty": [2.0],
+                         "is_buyer_maker": [True]})
+    ev = G.quote_events(q)
+    full = G.cancels_by_receive_order(ev, q['recv_seq'].to_numpy(), late, None)
+    prefix = G.cancels_by_receive_order(ev, q['recv_seq'].to_numpy(), late.iloc[:0], None)
+    pd.testing.assert_frame_equal(full, prefix)
+    assert full['cancel_bid'].sum() == 3.0  # unmatched depletion, not an identified cancellation
 
 
 def test_levy_area_matches_brute_force_and_sign():
@@ -112,7 +114,7 @@ def test_multilevel_ofi_resets_across_resync():
 def full_synthetic_grid(n=900, seed=0):
     rng = np.random.default_rng(seed)
     idx = pd.Index(np.arange(T0, T0 + n), name="t")
-    g = pd.DataFrame(index=idx)
+    g = {}
     for v, px in (("spot", 90_000.0), ("perp", 90_030.0), ("bybit_spot", 90_001.0), ("bybit_perp", 90_031.0)):
         mid = px * np.exp(np.cumsum(rng.normal(0, 1e-5, n)))
         g[f"{v}_bid_px"], g[f"{v}_ask_px"], g[f"{v}_mid"] = mid - 0.05, mid + 0.05, mid
@@ -135,7 +137,7 @@ def full_synthetic_grid(n=900, seed=0):
         g100[f"{v}_mid"] = px * np.exp(np.cumsum(rng.normal(0, 3e-6, len(g100))))
     g100["spot_bid_qty"], g100["spot_ask_qty"] = rng.uniform(0.1, 3, len(g100)), rng.uniform(0.1, 3, len(g100))
     g100["spot_ofi"] = rng.normal(size=len(g100))
-    return g, g100
+    return pd.DataFrame(g, index=idx), g100
 
 
 def test_full_feature_set_is_causal_and_complete():
@@ -144,7 +146,8 @@ def test_full_feature_set_is_causal_and_complete():
     assert list(f1.columns) == F.FULL_FEATURES
     t = T0 + 700
     g2, h2 = g.copy(), g100.copy()
-    g2.loc[t + 1:] = g2.loc[t + 1:] * 1.3 + 0.7  # change everything after t ...
+    mutable = [c for c in g2 if not c.endswith(("_ts", "_valid"))]
+    g2.loc[t + 1:, mutable] = g2.loc[t + 1:, mutable] * 1.3 + 0.7  # change everything after t ...
     h2.loc[(t * 10) + 1:] = h2.loc[(t * 10) + 1:] * 1.3 + 0.7  # ... on both grids
     f2 = F.build_all(g2, h2)
     pd.testing.assert_frame_equal(f1.loc[:t], f2.loc[:t])

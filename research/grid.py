@@ -21,18 +21,11 @@ longer than STALE_S, because a difference across a disconnect is not order flow)
   queue is gone). The ask side mirrors this. The brief's OFI event (Appendix A;
   Cont, Kukanov & Stoikov 2014) is exactly
   (repl_bid − depl_bid) − (repl_ask − depl_ask).
-* **Inferred cancellations.** A depletion is executions plus cancellations, and the
-  quote stream cannot tell them apart. We infer:
-  * Spot, by receive order (quotes and trades share one connection and one receive
-    counter): taker sells received between quotes n−1 and n, at quote n−1's bid
-    price, count as executions at the bid.
-  * Perp, by Binance's transaction time T per millisecond (quotes and trades arrive
-    on separate connections, but both carry T): taker sells in the same millisecond
-    count as executions at the bid.
-
-  In both cases cancellation = max(depletion − execution, 0). Using T only *orders*
-  messages; a quantity is assigned to the grid point at which all its messages had
-  been received (max ts_local), so the information boundary is still receive time.
+* **Unmatched depletion proxies.** On each venue, trades already received
+  between the preceding and current quote are matched to the preceding touch
+  price. Unmatched depletion is max(depletion - matched execution, 0). Separate
+  connections and coalesced updates make this an imperfect proxy, not identified
+  cancellation volume. Future arrivals cannot revise an earlier proxy.
 * **Trades.** ``is_buyer_maker`` True means the seller was the taker. Runs are
   consecutive aggTrades on the same taker side. A trade is "large" when its size
   exceeds the 95th percentile of the *previous* hour's trade sizes (causal).
@@ -44,14 +37,17 @@ longer than STALE_S, because a difference across a disconnect is not order flow)
 from __future__ import annotations
 
 import re
+import hashlib
 from collections import defaultdict
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-import pyarrow.parquet as pq
+import pyarrow.dataset as ds
 
 from research import data as D
+from research import artifacts as A
+from collector.schema import FLAG_DUPLICATE_ID, FLAG_ID_REGRESSION, FLAG_LOCAL_CLOCK_REGRESSION
 
 STALE_S = 10.0  # same threshold as the quality report's gap list
 DEPTH_STALE_S = 1.0  # the book arrives every 100 ms; older than 1 s means a resync or a gap
@@ -64,6 +60,7 @@ BYBIT_ROOT = D.ROOT / "data" / "bybit"
 BBO_STREAMS = {"spot": "binance_spot", "perp": "binance_um"}
 BYBIT_STREAMS = {"bybit_spot": "bybit_spot", "bybit_perp": "bybit_linear"}
 DEPTH_STREAMS = {"depth_spot": "binance_spot", "depth_perp": "binance_um"}
+REQUIRED = ("spot", "spot_trade", "perp", "perp_trade")  # the brief's four streams; they alone decide eligibility
 TICK = {"binance_spot": 0.01, "binance_um": 0.1}
 
 _HOUR = re.compile(r"date=(\d{4}-\d{2}-\d{2})/hour=(\d{2})/")
@@ -71,12 +68,12 @@ _QUOTE = ["bid_px", "bid_qty", "ask_px", "ask_qty"]
 
 # Columns per stream kind: carried forward (state) or summed (flows).
 KINDS = {
-    "bbo": (["bid_px", "bid_qty", "ask_px", "ask_qty", "last_ts", "chg_ts"],
+    "bbo": (["bid_px", "bid_qty", "ask_px", "ask_qty", "last_ts", "chg_ts", "quote_valid"],
             ["ofi", "ofi_pos", "ofi_neg", "updates", "depl_bid", "repl_bid", "depl_ask", "repl_ask",
              "cancel_bid", "cancel_ask"], STALE_S),
     "trade": (["last_ts", "run"], ["buy_qty", "sell_qty", "trades", "n_buy", "n_sell", "notional", "large_net"],
               STALE_S),
-    "depth": (["last_ts", "dimb1", "dimb3", "dimb10", "dimbw", "conc_bid", "conc_ask", "slope_bid", "slope_ask",
+    "depth": (["last_ts", "book_valid", "dimb1", "dimb3", "dimb10", "dimbw", "conc_bid", "conc_ask", "slope_bid", "slope_ask",
                "span_bid", "span_ask", "fairdev", "avgdepth"], [f"mlofi_{k}" for k in range(1, LEVELS + 1)],
               DEPTH_STALE_S),
 }
@@ -84,6 +81,8 @@ KINDS = {
 
 def grid_second(ts_local_us, step_us: int = US) -> np.ndarray:
     """ceil(ts_local / step): the first grid point at which the message is known (in units of the step)."""
+    if type(step_us) is not int or step_us <= 0:
+        raise ValueError("step_us must be a positive integer")
     ts = np.asarray(ts_local_us, dtype=np.int64)
     return -((-ts) // step_us)
 
@@ -111,6 +110,9 @@ def book_flows(bid_px, bid_qty, ask_px, ask_qty, ts_local, prev: dict | None = N
         "depl_ask": np.where(ap > pap, paq, np.where(ap == pap, np.maximum(paq - aq, 0), 0.0)),
     }
     reset = _reset_mask(ts, p.get("ts_local", np.nan))
+    valid = (bp < ap) & (bq > 0) & (aq > 0)
+    prior_valid = (pbp < pap) & (pbq > 0) & (paq > 0)
+    reset |= ~valid | ~prior_valid
     for v in out.values():
         v[reset] = 0.0
     return out
@@ -134,6 +136,8 @@ def quote_events(df: pd.DataFrame, prev: dict | None = None, step_us: int = US) 
                        "last_ts": ts, "ofi": e, "ofi_pos": np.maximum(e, 0), "ofi_neg": np.minimum(e, 0), **f,
                        "chg_ts": np.where(mid != pmid, ts.astype(float), np.nan)})
     ev.loc[np.isnan(pmid), "chg_ts"] = np.nan  # the first quote has no predecessor to compare with
+    ev["quote_valid"] = (df["bid_px"].to_numpy() < df["ask_px"].to_numpy()) & (
+        df["bid_qty"].to_numpy() > 0) & (df["ask_qty"].to_numpy() > 0)
     return ev
 
 
@@ -156,7 +160,7 @@ def _aggregate(ev: pd.DataFrame, last: list[str], sums: list[str], count: str | 
 def bbo_seconds(df: pd.DataFrame, prev: dict | None = None, step_us: int = US) -> pd.DataFrame:
     """Quotes sorted by (ts_local, recv_seq) -> one row per grid point that had updates."""
     ev = quote_events(df, prev, step_us)
-    return _aggregate(ev, _QUOTE + ["last_ts"], ["ofi", "ofi_pos", "ofi_neg", "depl_bid", "repl_bid", "depl_ask",
+    return _aggregate(ev, _QUOTE + ["last_ts", "quote_valid"], ["ofi", "ofi_pos", "ofi_neg", "depl_bid", "repl_bid", "depl_ask",
                                                   "repl_ask"], count="updates", maxes=["chg_ts"])
 
 
@@ -166,7 +170,12 @@ def trade_events(df: pd.DataFrame, state: dict | None = None, step_us: int = US)
     qty = df["qty"].to_numpy(dtype=float)
     sign = np.where(df["is_buyer_maker"].to_numpy(), -1, 1)  # buyer was maker -> seller aggressed
     n = len(sign)
-    new_run = sign != _shift(sign, st.get("run_sign", 0))
+    ts = df["ts_local"].to_numpy()
+    new_run = (sign != _shift(sign, st.get("run_sign", 0))) | _reset_mask(ts, st.get("last_ts", np.nan))
+    sessions = None
+    if "run_id" in df and "session_id" in df:
+        sessions = df["run_id"].astype(str) + ":" + df["session_id"].astype(str)
+        new_run |= sessions.ne(sessions.shift(fill_value=st.get("session"))).to_numpy()
     run_start = np.maximum.accumulate(np.where(new_run, np.arange(n), 0)) if n else np.zeros(0, dtype=int)
     pos = np.arange(n) - run_start + 1
     if n and not new_run[0]:  # the first run continues the previous chunk's run
@@ -180,6 +189,9 @@ def trade_events(df: pd.DataFrame, state: dict | None = None, step_us: int = US)
                        "large_net": np.where(large, sign * qty, 0.0), "last_ts": df["ts_local"].to_numpy()})
     if len(sign):
         st["run_sign"], st["run_len"] = int(sign[-1]), int(pos[-1])
+        st["last_ts"] = int(ts[-1])
+        if sessions is not None:
+            st["session"] = sessions.iloc[-1]
         st["thr"] = float(np.quantile(qty, LARGE_Q))  # used for the *next* chunk only
     return ev, st
 
@@ -202,33 +214,13 @@ def cancels_by_receive_order(qev: pd.DataFrame, q_seq: np.ndarray, trades: pd.Da
     p = prev_quote or {}
     bid_before = np.concatenate([[p.get("bid_px", np.nan)], qev["bid_px"].to_numpy()[:-1]])[idx]
     ask_before = np.concatenate([[p.get("ask_px", np.nan)], qev["ask_px"].to_numpy()[:-1]])[idx]
-    sell = tr["is_buyer_maker"].to_numpy()
-    px, q = tr["price"].to_numpy(), tr["qty"].to_numpy()
+    sell = tr["is_buyer_maker"].to_numpy(dtype=bool)
+    px, q = tr["price"].to_numpy(dtype=float), tr["qty"].to_numpy(dtype=float)
     ex_bid = np.bincount(idx, weights=np.where(sell & (px == bid_before), q, 0.0), minlength=n)
     ex_ask = np.bincount(idx, weights=np.where(~sell & (px == ask_before), q, 0.0), minlength=n)
     out = pd.DataFrame({"sec": qev["sec"].to_numpy(),
                         "cancel_bid": np.maximum(qev["depl_bid"].to_numpy() - ex_bid, 0),
                         "cancel_ask": np.maximum(qev["depl_ask"].to_numpy() - ex_ask, 0)})
-    return out.groupby("sec", sort=True).sum()
-
-
-def cancels_by_exchange_ms(qev: pd.DataFrame, q_T: np.ndarray, trades: pd.DataFrame, step_us: int) -> pd.DataFrame:
-    """Perp: per transaction-time millisecond, cancellation = depletion − taker volume on that side.
-
-    The result is keyed by the grid point at which every message of that millisecond had been received.
-    """
-    q = pd.DataFrame({"T": q_T, "depl_bid": qev["depl_bid"].to_numpy(), "depl_ask": qev["depl_ask"].to_numpy(),
-                      "ts": qev["last_ts"].to_numpy()}).groupby("T").agg(
-        depl_bid=("depl_bid", "sum"), depl_ask=("depl_ask", "sum"), ts_q=("ts", "max"))
-    sell = trades["is_buyer_maker"].to_numpy()
-    t = pd.DataFrame({"T": trades["ts_trade"].to_numpy(), "ex_bid": np.where(sell, trades["qty"], 0.0),
-                      "ex_ask": np.where(~sell, trades["qty"], 0.0), "ts": trades["ts_local"].to_numpy()}).groupby(
-        "T").agg(ex_bid=("ex_bid", "sum"), ex_ask=("ex_ask", "sum"), ts_t=("ts", "max"))
-    m = q.join(t, how="left")
-    known = np.fmax(m["ts_q"].to_numpy(), m["ts_t"].to_numpy())
-    out = pd.DataFrame({"sec": grid_second(known.astype(np.int64), step_us),
-                        "cancel_bid": np.maximum(m["depl_bid"] - m["ex_bid"].fillna(0), 0).to_numpy(),
-                        "cancel_ask": np.maximum(m["depl_ask"] - m["ex_ask"].fillna(0), 0).to_numpy()})
     return out.groupby("sec", sort=True).sum()
 
 
@@ -290,12 +282,14 @@ def _hour_groups(fs: list[Path]) -> dict[str, list[Path]]:
     return groups
 
 
-def _read(fs: list[Path], cols: list[str], s: int, e: int) -> pd.DataFrame:
+def _read(fs: list[Path], cols: list[str], s: int, e: int, time_col: str = "ts_local") -> pd.DataFrame:
     if not fs:
         return pd.DataFrame(columns=cols)
-    t = pd.concat([pq.read_table(f, columns=cols).to_pandas() for f in fs], ignore_index=True)
-    t = t[(t["ts_local"] >= s) & (t["ts_local"] < e)]
-    return t.sort_values(["ts_local", "recv_seq"], kind="stable").reset_index(drop=True)
+    # Filter in Arrow before converting to pandas: a boundary-hour file may also
+    # contain holdout rows. Never materialise those rows in the research frame.
+    t = ds.dataset([str(f) for f in fs], format="parquet").to_table(
+        columns=cols, filter=(ds.field(time_col) >= s) & (ds.field(time_col) < e)).to_pandas()
+    return t.sort_values([time_col, "recv_seq"], kind="stable").reset_index(drop=True)
 
 
 def _merge(parts: list[pd.DataFrame], kind: str) -> pd.DataFrame:
@@ -306,30 +300,61 @@ def _merge(parts: list[pd.DataFrame], kind: str) -> pd.DataFrame:
     agg.update({c: "max" for c in ("chg_ts",) if c in df})
     if kind == "trade":
         agg["last_ts"] = "max"
+    if kind == "depth":
+        # An invalid row deliberately contains null state. Do not skip over it.
+        states = df[[c for c in last if c in df]].groupby(level=0, sort=True).last(skipna=False)
+        return states.join(df[[c for c in sums if c in df]].groupby(level=0, sort=True).sum())
     return df.groupby(level=0, sort=True).agg(agg)
 
 
 def read_venue(venue: str, s: int, e: int, root: Path = D.RAW, step_us: int = US, trades_channel="aggTrade",
                quote_channel="bookTicker", attribution: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame | None]:
     """Per-grid-point quote table (with book flows and inferred cancellations) and trade table for one venue."""
-    qcols = ["ts_local", "recv_seq", *_QUOTE] + (["ts_trade"] if attribution == "exchange_ms" else [])
-    tcols = ["ts_local", "recv_seq", "price", "qty", "is_buyer_maker"] + (
-        ["ts_trade"] if attribution == "exchange_ms" else [])
+    qcols = ["ts_local", "recv_seq", "run_id", "session_id", "update_id", "flags", *_QUOTE]
+    tcols = ["ts_local", "recv_seq", "run_id", "session_id", "agg_id", "flags", "price", "qty", "is_buyer_maker"]
     qg = _hour_groups(D.files(quote_channel, venue, s, e, root))
     tg = _hour_groups(D.files(trades_channel, venue, s, e, root)) if trades_channel else {}
     qparts, tparts, cparts = [], [], []
-    prev_q, tstate = None, {}
+    prev_q, tstate, pending_trades = None, {}, None
     for hour in sorted(set(qg) | set(tg)):
         q = _read(qg.get(hour, []), qcols, s, e)
         t = _read(tg.get(hour, []), tcols, s, e) if trades_channel else None
+        # Raw events are immutable. Downstream, replayed/older Binance IDs must
+        # not double-count volume or rewind the quote state. ID high-water flags
+        # were recorded by the collector across files and reconnects.
+        if quote_channel == "bookTicker":
+            bad_flags = FLAG_DUPLICATE_ID | FLAG_ID_REGRESSION | FLAG_LOCAL_CLOCK_REGRESSION
+            q = q[(q["flags"].astype(np.int64) & bad_flags) == 0].reset_index(drop=True)
+        if t is not None:
+            bad_flags = FLAG_DUPLICATE_ID | FLAG_ID_REGRESSION | FLAG_LOCAL_CLOCK_REGRESSION
+            t = t[(t["flags"].astype(np.int64) & bad_flags) == 0].reset_index(drop=True)
         if len(q):
+            # A reconnect/run boundary resets differenced flows even if it lasted
+            # less than the silence threshold. recv_seq is scoped to a run.
+            sessions = q["run_id"].astype(str) + ":" + q["session_id"].astype(str)
+            prior_session = None if prev_q is None else prev_q.get("session")
+            reset = sessions.ne(sessions.shift(fill_value=prior_session)).to_numpy(copy=True)
             qev = quote_events(q, prev_q, step_us)
-            qparts.append(_aggregate(qev, _QUOTE + ["last_ts"], KINDS["bbo"][1], count="updates", maxes=["chg_ts"]))
-            if t is not None and len(t) and attribution == "receive_order":
-                cparts.append(cancels_by_receive_order(qev, q["recv_seq"].to_numpy(), t, prev_q))
-            elif t is not None and len(t) and attribution == "exchange_ms":
-                cparts.append(cancels_by_exchange_ms(qev, q["ts_trade"].to_numpy(), t, step_us))
+            reset |= _reset_mask(q["ts_local"].to_numpy(), (prev_q or {}).get("ts_local", np.nan))
+            qev.loc[reset, "chg_ts"] = q.loc[reset, "ts_local"].to_numpy()
+            for c in ("ofi", "ofi_pos", "ofi_neg", "depl_bid", "repl_bid", "depl_ask", "repl_ask"):
+                qev.loc[reset, c] = 0.0
+            qparts.append(_aggregate(qev, _QUOTE + ["last_ts", "quote_valid"], KINDS["bbo"][1], count="updates", maxes=["chg_ts"]))
+            if t is not None and attribution:
+                chunks = [x for x in (pending_trades, t) if x is not None and not x.empty]
+                all_t = pd.concat(chunks, ignore_index=True) if chunks else t
+                for run, qi in q.groupby("run_id", sort=False).groups.items():
+                    trun = all_t[all_t["run_id"] == run]
+                    # Match only trades already received when the quote arrived.
+                    cparts.append(cancels_by_receive_order(qev.loc[qi], q.loc[qi, "recv_seq"].to_numpy(),
+                                                         trun, prev_q if run == (prev_q or {}).get("run_id") else None))
+                tail = all_t[(all_t["run_id"] == q.iloc[-1]["run_id"]) &
+                             (all_t["recv_seq"] > q.iloc[-1]["recv_seq"])]
+                pending_trades = tail
             prev_q = q.iloc[-1][[*_QUOTE, "ts_local"]].astype(float).to_dict()
+            prev_q.update(run_id=q.iloc[-1]["run_id"], session=sessions.iloc[-1])
+        elif t is not None and len(t):
+            pending_trades = pd.concat([x for x in (pending_trades, t) if x is not None], ignore_index=True)
         if t is not None and len(t):
             tev, tstate = trade_events(t, tstate, step_us)
             tparts.append(_aggregate(tev, ["run"], KINDS["trade"][1], count="trades", maxes=["last_ts"]))
@@ -338,27 +363,39 @@ def read_venue(venue: str, s: int, e: int, root: Path = D.RAW, step_us: int = US
     quotes = _merge(qparts, "bbo")
     if cparts:
         c = pd.concat(cparts).groupby(level=0, sort=True).sum()
-        quotes = quotes.join(c, how="outer")  # a millisecond can complete at a point with no quote update
+        quotes = quotes.join(c, how="left")
     trades = _merge(tparts, "trade") if tparts else None
+    if trades_channel is not None and trades is None:
+        raise FileNotFoundError(f"no {venue} {trades_channel} rows in the window under {root}")
     return quotes, trades
 
 
 def read_depth(venue: str, s: int, e: int, root: Path = DEPTH_ROOT, step_us: int = US) -> pd.DataFrame:
     """Per-grid-point 10-level book features (last valid row) and summed per-level OFI."""
     lv = [f"{side}_{x}_{k}" for k in range(1, LEVELS + 1) for side in ("bid", "ask") for x in ("px", "qty")]
-    cols = ["ts_local", "recv_seq", "book_valid", "sync_id", *lv]
+    cols = ["ts_local", "ts_available", "recv_seq", "run_id", "session_id", "book_valid", "sync_id", *lv]
     parts, prev = [], None
-    for hour, fs in sorted(_hour_groups(D.files("bookTop", venue, s, e, root)).items()):
-        b = _read(fs, cols, s, e)
-        b = b[b["book_valid"].astype(bool)].dropna(subset=lv).reset_index(drop=True)
+    # bookTop is partitioned by diff receipt, which can precede availability.
+    # Include earlier partitions and filter by availability before materialisation.
+    for hour, fs in sorted(_hour_groups(D.files("bookTop", venue, 0, e, root)).items()):
+        b = _read(fs, cols, s, e, time_col="ts_available")
         if b.empty:
             continue
+        b["ts_local"] = b["ts_available"]
+        b["sync_id"] = (b["run_id"].astype(str) + ":" + b["session_id"].astype(str) + ":" + b["sync_id"].astype(str))
+        valid = b["book_valid"].astype(bool) & b[lv].notna().all(axis=1)
+        # Invalid markers remain in the time series and break the OFI chain.
         f = depth_row_features(b, TICK[venue])
+        f.loc[~valid] = np.nan
         ml = multilevel_ofi(b, prev)
+        previous_valid = np.r_[False if prev is None else bool(prev["book_valid"]), valid.to_numpy()[:-1]]
+        ml[~(valid.to_numpy() & previous_valid)] = 0.0
         f[[f"mlofi_{k}" for k in range(1, LEVELS + 1)]] = ml
+        f["book_valid"] = valid.to_numpy()
         f["sec"], f["last_ts"] = grid_second(b["ts_local"], step_us), b["ts_local"].to_numpy()
         last, sums, _ = KINDS["depth"]
-        parts.append(_aggregate(f, last, sums))
+        states = f.groupby("sec")[last].last(skipna=False)
+        parts.append(states.join(f.groupby("sec")[sums].sum()))
         prev = b.iloc[-1]
     if not parts:
         raise FileNotFoundError(f"no valid {venue} bookTop rows in the window under {root}")
@@ -381,6 +418,10 @@ def complete(seconds: pd.DataFrame, start_s: int, end_s: int, kind: str, step_us
     g[sc] = g[sc].fillna(0.0)
     g["age_s"] = (idx * step_us - g["last_ts"].to_numpy()) / US
     g["stale"] = ~(g["age_s"] <= stale_s)  # NaN age (nothing received yet) is stale
+    if kind == "depth":
+        g["stale"] |= ~g["book_valid"].eq(True)
+    if kind == "bbo" and "quote_valid" in g:
+        g["stale"] |= ~g["quote_valid"].eq(True)
     g.index.name = "t"
     return g
 
@@ -389,9 +430,11 @@ def assemble(streams: dict[str, tuple[str, pd.DataFrame]], start_s: int, end_s: 
              step_us: int = US) -> pd.DataFrame:
     """Combine per-step tables {name: (kind, table)} into one complete grid with prefixed columns.
 
-    ``valid`` is True where no best-bid/ask or trade stream is stale. ``depth_ok`` is True
-    where every 10-level book is fresh. They are kept apart because book resyncs are
-    short and frequent, so they are applied at t only, not over a lookback window.
+    ``valid`` is True where none of the four required Binance streams (spot and perp best
+    bid/ask and trades) is stale, so the eligible rows are the baseline's whatever optional
+    feeds are loaded. ``optional_ok`` covers the optional best bid/ask feeds (Bybit); their
+    values are carried forward, as known at t, and never select rows. ``depth_ok`` is True
+    where every 10-level book is fresh; it is applied at t only (research.labels.usable).
     """
     cols = []
     for name, (kind, table) in streams.items():
@@ -399,32 +442,55 @@ def assemble(streams: dict[str, tuple[str, pd.DataFrame]], start_s: int, end_s: 
         if kind == "bbo":
             g["mid"] = (g["bid_px"] + g["ask_px"]) / 2
         cols.append(g.add_prefix(f"{name}_"))
-    grid = pd.concat(cols, axis=1)
-    core = [n for n, (k, _) in streams.items() if k != "depth"]
+    grid = pd.concat(cols, axis=1).copy()
+    core = [n for n in streams if n in REQUIRED]
+    if not core:
+        raise ValueError("the grid needs the required Binance streams")
+    optional = [n for n, (k, _) in streams.items() if k != "depth" and n not in REQUIRED]
     depth = [n for n, (k, _) in streams.items() if k == "depth"]
     grid["valid"] = ~np.logical_or.reduce([grid[f"{n}_stale"].to_numpy() for n in core])
+    grid["optional_ok"] = (~np.logical_or.reduce([grid[f"{n}_stale"].to_numpy() for n in optional])) if optional else True
     grid["depth_ok"] = (~np.logical_or.reduce([grid[f"{n}_stale"].to_numpy() for n in depth])) if depth else True
     return grid
 
 
 def build_grid(start=None, end=None, root: Path = D.RAW, cache_dir: Path | None = None, step_us: int = US,
-               full: bool = True) -> pd.DataFrame:
+               full: bool = True, depth: bool = True, allow_holdout: bool = False) -> pd.DataFrame:
     """Complete grid from the captured Parquet, clipped by the frozen-holdout guard in research.data.
 
     full=True: Binance spot and perp best bid/ask and trades, Bybit spot and perp best
-    bid/ask, and both 10-level books. full=False: the four Binance streams only (used
-    for the 100 ms grid, stored as float32 to keep it small).
+    bid/ask, and (if ``depth``) both 10-level books. full=False: the four Binance streams
+    only (used for the 100 ms grid, stored as float32 to keep it small).
+
+    ``allow_holdout`` is only for research.final's single holdout evaluation. Such a grid is
+    never cached: derived artifacts must stay before the holdout (research.artifacts).
     """
-    s, e = D._window(start, end, allow_holdout=False)
-    start_s, end_s = -((-s) // step_us), e // step_us
+    s, e = D._window(start, end, allow_holdout=allow_holdout)
+    if allow_holdout:
+        cache_dir = None
+    depth = full and depth
+    start_s, end_s = -((-s) // step_us), (e - 1) // step_us
     path = None
     if cache_dir is not None:
-        path = Path(cache_dir) / f"grid_v2_{step_us}us_{'full' if full else 'binance'}_{start_s}_{end_s}.parquet"
+        inventory = []
+        inputs = [(root, venue, ch) for venue in BBO_STREAMS.values() for ch in ("bookTicker", "aggTrade")]
+        if full:
+            inputs += [(BYBIT_ROOT, venue, "bbo") for venue in BYBIT_STREAMS.values()]
+            inputs += [(DEPTH_ROOT, venue, "bookTop") for venue in DEPTH_STREAMS.values()] if depth else []
+        for source, venue, channel in inputs:
+            for file in D.files(channel, venue, 0 if channel == "bookTop" else s, e, source):
+                st = file.stat()
+                inventory.append((str(file.resolve()), st.st_size, st.st_mtime_ns))
+        fingerprint = hashlib.sha256(repr(inventory).encode()).hexdigest()[:16]
+        path = Path(cache_dir) / f"grid_v3_{step_us}us_{('full' if depth else 'bbo') if full else 'binance'}_{start_s}_{end_s}_{fingerprint}.parquet"
         if path.exists():
-            return pd.read_parquet(path)
+            try:
+                return A.read_frame(path, "grid", step_us=step_us)
+            except ValueError:
+                pass  # a changed implementation invalidates this cache
     streams = {}
     for name, venue in BBO_STREAMS.items():
-        attr = "receive_order" if name == "spot" else "exchange_ms"
+        attr = "receive_order"
         quotes, trades = read_venue(venue, s, e, root, step_us, attribution=attr)
         streams[name] = ("bbo", quotes)
         streams[f"{name}_trade"] = ("trade", trades)
@@ -432,17 +498,18 @@ def build_grid(start=None, end=None, root: Path = D.RAW, cache_dir: Path | None 
         for name, venue in BYBIT_STREAMS.items():
             quotes, _ = read_venue(venue, s, e, BYBIT_ROOT, step_us, trades_channel=None, quote_channel="bbo")
             streams[name] = ("bbo", quotes)
-        for name, venue in DEPTH_STREAMS.items():
+        for name, venue in (DEPTH_STREAMS.items() if depth else ()):
             streams[name] = ("depth", read_depth(venue, s, e, DEPTH_ROOT, step_us))
     grid = assemble(streams, start_s, end_s, step_us)
     if step_us < US:
         keep64 = [c for c in grid if c.endswith(("_last_ts", "_chg_ts"))]
         grid = grid.drop(columns=keep64)
-        f64 = grid.select_dtypes("float64").columns
+        # float32 at BTC prices loses sub-cent/tick moves and distorts returns.
+        f64 = [c for c in grid.select_dtypes("float64").columns if not c.endswith(("_px", "_mid"))]
         grid[f64] = grid[f64].astype(np.float32)
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        grid.to_parquet(path)
+        A.write_frame(path, grid, "grid", step_us=step_us, raw_fingerprint=fingerprint)
     return grid
 
 

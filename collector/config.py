@@ -18,6 +18,8 @@ references in collector/README.md):
 from __future__ import annotations
 
 import argparse
+import math
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -117,6 +119,17 @@ class Config:
         return default_connections(self.symbol, self.spot_host)
 
     def validate(self) -> None:
+        positive = ("flush_seconds", "flush_rows", "max_pending_rows", "heartbeat_seconds",
+                    "first_message_timeout", "silence_warn", "silence_reconnect", "backoff_min", "backoff_max",
+                    "healthy_after", "ping_interval", "ping_timeout", "min_free_gb_stop", "min_free_gb_warn")
+        for name in positive:
+            value = getattr(self, name)
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(f"{name} must be finite and positive")
+        if self.duration is not None and not math.isfinite(self.duration):
+            raise ValueError("duration must be finite")
+        if self.backoff_max < self.backoff_min or self.min_free_gb_warn < self.min_free_gb_stop:
+            raise ValueError("backoff and disk warning bounds are inverted")
         if self.duration is not None and self.duration <= 0:
             raise ValueError("--duration must be positive")
         if self.flush_seconds <= 0 or self.flush_rows <= 0:
@@ -127,7 +140,7 @@ class Config:
             raise ValueError("need 0 < --silence-warn < --silence-reconnect")
         if self.spot_host not in SPOT_HOSTS:
             raise ValueError(f"--spot-host must be one of {sorted(SPOT_HOSTS)}")
-        if self.symbol != self.symbol.upper():
+        if not re.fullmatch(r"[A-Z0-9]+", self.symbol):
             raise ValueError("--symbol must be upper-case, e.g. BTCUSDT")
 
 

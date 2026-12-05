@@ -17,10 +17,10 @@ Models:
 Per outer fold:
 
 1. The training rows are purged (t + h before the test block).
-2. Screening and the multilevel-OFI PCA are fitted on the training rows (research/selection.py).
+2. Screening, imputation and multilevel-OFI PCA fit on inner-fit rows during tuning.
 3. Hyperparameters (ridge alpha, or the tree grid) are chosen on the last 20% of the training rows,
    purged; trees also early-stop there.
-4. The model is refitted on all training rows and predicts the test block.
+4. Preprocessing and the model refit on outer-training rows and predict the test block.
 
 Test-block predictions go to ``data/derived/oof/<model>_h<h>.parquet``. The frozen holdout cannot be
 read: the features come from research.build_features, which uses the guarded loaders.
@@ -38,6 +38,7 @@ import pandas as pd
 
 from research import evaluate as E
 from research import features as F
+from research import artifacts as A
 from research.build_features import BASIC_PREFIX, DERIVED
 from research.models import TREE_GRIDS, Ridge, Tree
 from research.selection import Screen
@@ -62,10 +63,25 @@ def latest_features() -> Path:
 
 
 def load(h: int, path: Path | None = None):
-    df = pd.read_parquet(path or latest_features())
+    if h not in (5, 30):
+        raise ValueError("h must be 5 or 30 seconds")
+    df = A.read_frame(path or latest_features(), "features")
     df = df[df[f"usable{h}"]]
+    from research import data as D
+    if len(df) and (df.index[-1] + h) * 1_000_000 >= D._to_us(D.holdout_start()):
+        raise ValueError("usable labels reach the frozen holdout")
+    return arrays(df, h)
+
+
+def feature_columns(df: pd.DataFrame) -> list[str]:
+    """Broad-set columns present in a feature frame, in catalogue order (no 10-level book unless built with it)."""
+    return [c for c in F.FULL_FEATURES if c in df]
+
+
+def arrays(df: pd.DataFrame, h: int):
+    """(t, y, broad features, basic features) of the rows of ``df``; research.final uses it on holdout rows too."""
     basic = [BASIC_PREFIX + c for c in F.FEATURES]
-    return df.index.to_numpy(), df[f"y{h}"].to_numpy(), df[F.FULL_FEATURES], df[basic].to_numpy(float)
+    return df.index.to_numpy(), df[f"y{h}"].to_numpy(), df[feature_columns(df)], df[basic].to_numpy(float)
 
 
 def ref_matrix(Xbasic: np.ndarray, Xfull: pd.DataFrame) -> np.ndarray:
@@ -81,21 +97,29 @@ def split_res(m: str) -> tuple[str, str] | None:
     return None
 
 
-def fit_ridge(X, y, t, h, Xte):
+def choose_alpha(X, y, t, h, *, inner=None):
     fit, val = inner_split(t, h)
-    scores = {a: E.r2_zero(y[val], Ridge(a).fit(X[fit], y[fit]).predict(X[val])) for a in ALPHAS}
-    alpha = max(scores, key=scores.get)
+    Xfit, Xval = (X[fit], X[val]) if inner is None else inner
+    scores = {a: E.r2_zero(y[val], Ridge(a).fit(Xfit, y[fit]).predict(Xval)) for a in ALPHAS}
+    if not all(np.isfinite(s) for s in scores.values()):
+        raise ValueError("inner validation has no return variation; cannot choose alpha")
+    return max(scores, key=scores.get), scores
+
+
+def fit_ridge(X, y, t, h, Xte, *, inner=None):
+    alpha, scores = choose_alpha(X, y, t, h, inner=inner)
     m = Ridge(alpha).fit(X, y)
     return m.predict(Xte), {"alpha": alpha, "inner_r2": scores, "coef": m.coef_.tolist()}
 
 
-def fit_tree(lib, X, y, t, h, Xte):
+def fit_tree(lib, X, y, t, h, Xte, *, inner=None):
     fit, val = inner_split(t, h)
+    Xfit, Xval = (X[fit], X[val]) if inner is None else inner
     tried = []
     for p in TREE_GRIDS[lib]:
         t0 = time.time()
-        m = Tree(lib, p).fit(X[fit], y[fit], X[val], y[val])
-        tried.append({"params": p, "rounds": m.best_rounds_, "inner_r2": E.r2_zero(y[val], m.predict(X[val])),
+        m = Tree(lib, p).fit(Xfit, y[fit], Xval, y[val])
+        tried.append({"params": p, "rounds": m.best_rounds_, "inner_r2": E.r2_zero(y[val], m.predict(Xval)),
                       "fit_s": round(time.time() - t0, 1)})
     best = max(tried, key=lambda r: r["inner_r2"])
     t0 = time.time()
@@ -118,40 +142,60 @@ def fit_tree(lib, X, y, t, h, Xte):
                   "importance": imp}
 
 
+def fit_fold(model: str, h: int, t, y, Xfull: pd.DataFrame, Xbasic, tr, te) -> tuple[np.ndarray, dict]:
+    """Tune on the training rows ``tr`` only (purged inner split), refit on them, predict rows ``te``.
+
+    The walk-forward folds and the final holdout evaluation (research.final) both call this, so the
+    frozen model is fitted exactly as it was in every development fold.
+    """
+    meta = {"n_train": int(tr.sum()), "n_test": int(te.sum())}
+    if model == "zero":
+        pred = np.zeros(te.sum())
+    elif model == "ridge_basic":
+        pred, m = fit_ridge(Xbasic[tr], y[tr], t[tr], h, Xbasic[te])
+        meta.update(m, features=F.FEATURES)
+    elif model == "ridge_ref":
+        Xr = ref_matrix(Xbasic, Xfull)
+        pred, m = fit_ridge(Xr[tr], y[tr], t[tr], h, Xr[te])
+        meta.update(m, features=F.FEATURES + REF_EXTRA)
+    else:
+        cols = list(Xfull.columns)
+        fit, val = inner_split(t[tr], h)
+        Xraw = Xfull.loc[tr]
+        inner_scr = Screen(cols).fit(Xraw.iloc[fit])
+        inner = (inner_scr.transform(Xraw.iloc[fit]).to_numpy(np.float32),
+                 inner_scr.transform(Xraw.iloc[val]).to_numpy(np.float32))
+        scr = Screen(cols).fit(Xfull[tr])
+        Xtr = scr.transform(Xfull[tr]).to_numpy(np.float32)
+        Xte = scr.transform(Xfull[te]).to_numpy(np.float32)
+        meta.update(features=scr.kept, dropped=scr.dropped,
+                    pca_explained=scr.pca.explained_.tolist() if scr.pca is not None else None)
+        if model == "ridge_full":
+            pred, m = fit_ridge(Xtr.astype(float), y[tr], t[tr], h, Xte.astype(float), inner=inner)
+        else:
+            pred, m = fit_tree(model, Xtr, y[tr], t[tr], h, Xte, inner=inner)
+        meta.update(m)
+    return pred, meta
+
+
 def run(model: str, h: int, path: Path | None = None) -> None:
+    path = path or latest_features()
     t, y, Xfull, Xbasic = load(h, path)
     folds = walk_forward(t, h, N_BLOCKS)
     rows, info = [], []
     for fo in folds:
         tr, te = fo.train, fo.test
         t0 = time.time()
-        meta = {"fold": fo.k, "n_train": int(tr.sum()), "n_test": int(te.sum())}
-        if model == "zero":
-            pred = np.zeros(te.sum())
-        elif model == "ridge_basic":
-            pred, m = fit_ridge(Xbasic[tr], y[tr], t[tr], h, Xbasic[te])
-            meta.update(m, features=F.FEATURES)
-        elif model == "ridge_ref":
-            Xr = ref_matrix(Xbasic, Xfull)
-            pred, m = fit_ridge(Xr[tr], y[tr], t[tr], h, Xr[te])
-            meta.update(m, features=F.FEATURES + REF_EXTRA)
-        else:
-            scr = Screen(F.FULL_FEATURES).fit(Xfull[tr])
-            Xtr = scr.transform(Xfull[tr]).to_numpy(np.float32)
-            Xte = scr.transform(Xfull[te]).to_numpy(np.float32)
-            meta.update(features=scr.kept, dropped=scr.dropped, pca_explained=scr.pca.explained_.tolist())
-            if model == "ridge_full":
-                pred, m = fit_ridge(Xtr.astype(float), y[tr], t[tr], h, Xte.astype(float))
-            else:
-                pred, m = fit_tree(model, Xtr, y[tr], t[tr], h, Xte)
-            meta.update(m)
+        pred, m = fit_fold(model, h, t, y, Xfull, Xbasic, tr, te)
+        meta = {"fold": fo.k, **m}
         meta["fold_s"] = round(time.time() - t0, 1)
         info.append(meta)
         rows.append(pd.DataFrame({"t": t[te], "fold": fo.k, "y": y[te], "yhat": pred}))
         print(f"{model} h={h} fold {fo.k}: {E.summary(y[te], pred, h)['r2_zero']:+.5f} R2_zero "
               f"({meta['fold_s']} s)", flush=True)
     OOF.mkdir(parents=True, exist_ok=True)
-    pd.concat(rows).to_parquet(OOF / f"{model}_h{h}.parquet")
+    A.write_frame(OOF / f"{model}_h{h}.parquet", pd.concat(rows), "oof",
+                  input_id=A.metadata(path, "features")["id"], model=model, horizon=h, fold_info=info)
     (OOF / f"{model}_h{h}.json").write_text(json.dumps(info, default=str))
 
 
@@ -160,6 +204,7 @@ def _f(x, nd=4):
 
 
 def report() -> None:
+    input_id = A.metadata(latest_features(), "features")["id"]
     out = ["# Stage 3: tabular models (development data, purged walk-forward)", "",
            f"Generated {pd.Timestamp.now(tz='UTC'):%Y-%m-%d %H:%M} UTC by `python -m research.tabular report`. "
            f"Features: `{latest_features().name}`. The frozen holdout was not read.", ""]
@@ -168,11 +213,9 @@ def report() -> None:
         have = [m for m in MODELS + RESIDUAL if (OOF / f"{m}_h{h}.parquet").exists()]
         if not have:
             continue
-        P = {m: pd.read_parquet(OOF / f"{m}_h{h}.parquet") for m in have}
-        J = {m: json.loads((OOF / f"{m}_h{h}.json").read_text()) for m in have}
-        base = P[have[0]][["t", "fold", "y"]]
-        for m in have:
-            assert np.array_equal(P[m]["t"].to_numpy(), base["t"].to_numpy()), f"{m}: different timestamps"
+        P = {m: A.read_frame(OOF / f"{m}_h{h}.parquet", "oof", input_id=input_id, horizon=h) for m in have}
+        J = {m: A.metadata(OOF / f"{m}_h{h}.parquet", "oof")["fold_info"] for m in have}
+        base = A.align_predictions(P)
         y, folds = base["y"].to_numpy(), base["fold"].to_numpy()
         th = E.HEADLINE_THETA[h]
         out += [f"## h = {h} s", "", f"{len(y):,} out-of-sample rows (folds 1–{N_BLOCKS - 1}), identical "
@@ -205,7 +248,7 @@ def report() -> None:
                 if m in ("zero", ref) or (ref != "ridge_basic" and m == "ridge_basic") or \
                         (ref == "ridge_full" and m == "ridge_ref") or (ref == "ridge_ref" and m.startswith("res_")):
                     continue
-                c = E.improvement(y, P[ref]["yhat"], P[m]["yhat"], folds)
+                c = E.improvement(y, P[ref]["yhat"], P[m]["yhat"], folds, t=base["t"].to_numpy())
                 summary[h][m][f"vs_{ref}"] = c
                 out.append(f"| {m} | {ref} | {_f(c['r2_gain'], 5)} | {c['mean_gain']:+.5f} | "
                            f"[{c['ci_lo']:+.5f}, {c['ci_hi']:+.5f}] | {c['folds_positive']}/5 | "
@@ -213,7 +256,7 @@ def report() -> None:
         for m in have:  # each residual model against its own standalone tree
             sr = split_res(m)
             if sr and sr[1] in P:
-                c = E.improvement(y, P[sr[1]]["yhat"], P[m]["yhat"], folds)
+                c = E.improvement(y, P[sr[1]]["yhat"], P[m]["yhat"], folds, t=base["t"].to_numpy())
                 summary[h][m][f"vs_{sr[1]}"] = c
                 out.append(f"| {m} | {sr[1]} | {_f(c['r2_gain'], 5)} | {c['mean_gain']:+.5f} | "
                            f"[{c['ci_lo']:+.5f}, {c['ci_hi']:+.5f}] | {c['folds_positive']}/5 | "
@@ -223,7 +266,8 @@ def report() -> None:
             for m in res:
                 anchor = ANCHOR[split_res(m)[0]]
                 if anchor in P:
-                    assert np.allclose(P[m]["ridge"], P[anchor]["yhat"]), f"{m}: ridge part differs from {anchor}"
+                    if not np.allclose(P[m]["ridge"], P[anchor]["yhat"]):
+                        raise ValueError(f"{m}: ridge part differs from {anchor}")
             out += ["", "Stage 4, ridge + gamma × residual tree. gamma chosen on the inner validation block "
                     "(least-squares gamma in brackets); test R²_zero of the tree on ridge's test errors; "
                     "test R²_zero with gamma forced to 1:", "",
@@ -266,8 +310,9 @@ def report() -> None:
             out += ["Screening (fitted per fold on training rows; dropped features with the reason in the first fold "
                     "that dropped them):", ""]
             out += [f"* {k}: {v[0]} (dropped in {len(v)}/5 folds)" for k, v in sorted(dropped.items())]
-            out += ["", f"Multilevel-OFI PCA explained variance (PC1, PC2), by fold: "
-                    + "; ".join(f"{fo['pca_explained'][0]:.2f}, {fo['pca_explained'][1]:.2f}" for fo in j), ""]
+            if j[0].get("pca_explained"):
+                out += ["", "Multilevel-OFI PCA explained variance (PC1, PC2), by fold: "
+                        + "; ".join(f"{fo['pca_explained'][0]:.2f}, {fo['pca_explained'][1]:.2f}" for fo in j), ""]
             feats = j[-1]["features"]
             co = np.array([fo["coef"] for fo in j if fo["features"] == feats])
             if len(co) >= 2:

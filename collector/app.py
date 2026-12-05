@@ -192,15 +192,24 @@ async def run(cfg: Config, run_id: str, job: Job | None = None) -> int:
     stop.set()
 
     # 1. stop ingress
-    await asyncio.gather(*tasks, return_exceptions=True)  # they exit promptly once stop is set
-    for t in (flusher, heart, stopper):
+    for t in tasks:
         t.cancel()
-    await asyncio.gather(flusher, heart, stopper, return_exceptions=True)
+    await asyncio.gather(*tasks, return_exceptions=True)
+    # Do not cancel a flush: its buffers have already been detached, and a
+    # running executor write cannot be cancelled safely.
+    sink.stop_flusher()
+    for t in (heart, stopper):
+        t.cancel()
+    endings = await asyncio.gather(flusher, heart, stopper, return_exceptions=True)
+    if isinstance(endings[0], BaseException):
+        exit_code = 1
     # 2. drain buffers and stop the writer thread
     try:
         await sink.close()
     except Exception as e:
         health.events.emit("final_flush_failed", logging.CRITICAL, error=repr(e), unpersisted_rows=sink.pending_rows)
+        exit_code = 1
+    if sink.pending_rows:
         exit_code = 1
     if sink.failed is not None:
         exit_code = 1

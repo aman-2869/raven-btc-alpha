@@ -67,11 +67,11 @@ def test_bbo_resend_gap_and_restart_are_flagged():
     gap = copy.deepcopy(m)
     gap["data"]["u"] = u + 5
     (row,), missing = B.parse_bbo(gap, **kw(late(m), st))
-    assert row[-1] & FLAG_ID_GAP and missing == 4 and st.prev_id == u + 5
+    assert not row[-1] & FLAG_ID_GAP and missing == 0 and st.prev_id == u + 5
     restart = copy.deepcopy(m)
     restart["data"]["u"] = 1
     (row,), _ = B.parse_bbo(restart, **kw(late(m), st))
-    assert row[-1] & FLAG_ID_REGRESSION and st.prev_id == u + 5
+    assert row[-1] & FLAG_ID_REGRESSION and st.prev_id == 1
 
 
 def test_bbo_crossed_and_clock_flags():

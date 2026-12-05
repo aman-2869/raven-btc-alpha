@@ -23,18 +23,12 @@ from research import evaluate as E
 from research import features as F
 from research import grid as G
 from research import labels as L
+from research import artifacts as A
 from research.models import Ridge
-from research.validation import inner_split, walk_forward
+from research.validation import walk_forward
+from research.tabular import ALPHAS, N_BLOCKS, choose_alpha
 
 ROOT = D.ROOT
-ALPHAS = (0.0, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
-N_BLOCKS = 6
-
-
-def choose_alpha(X: np.ndarray, y: np.ndarray, t: np.ndarray, h: int) -> tuple[float, dict]:
-    fit, val = inner_split(t, h)
-    scores = {a: E.r2_zero(y[val], Ridge(a).fit(X[fit], y[fit]).predict(X[val])) for a in ALPHAS}
-    return max(scores, key=scores.get), scores
 
 
 def run_horizon(grid: pd.DataFrame, feats: pd.DataFrame, h: int) -> dict:
@@ -69,7 +63,7 @@ def run_horizon(grid: pd.DataFrame, feats: pd.DataFrame, h: int) -> dict:
         "folds": rows,
         "coef_by_fold": coefs,
         "univariate_ic_by_fold": uni,
-        "final_model": {"alpha": final.alpha, "coef": dict(zip(F.FEATURES, final.coef_.tolist())),
+        "development_refit": {"alpha": final.alpha, "coef": dict(zip(F.FEATURES, final.coef_.tolist())),
                         "winsor_lo": final.lo_.tolist(), "winsor_hi": final.hi_.tolist(),
                         "mean": final.mean_.tolist(), "std": final.std_.tolist()},
     }
@@ -111,7 +105,7 @@ def report(meta: dict, results: list[dict]) -> str:
                        f"{_f(fo['r2_zero'], 5)} | {_f(fo['ic'])} | {_f(fo['rank_ic'])} | "
                        + " | ".join(f"{_f(fo[f'dir_acc_{x:g}bp'], 3)}" for x in E.THETAS[h])
                        + f" | {fo['rmse_bp']:.4f} |")
-        out += ["", f"Direction-accuracy sample sizes (pooled): "
+        out += ["", "Direction-accuracy sample sizes (pooled): "
                 + ", ".join(f"|y| > {x:g} bp: {po[f'n_abs_y_gt_{x:g}bp']:,}" for x in E.THETAS[h]), "",
                 "Standardised coefficients by fold (bp per standard deviation of the feature), and each feature's "
                 "own out-of-sample IC by fold:", "",
@@ -129,8 +123,8 @@ def report(meta: dict, results: list[dict]) -> str:
             f"* Validation: {N_BLOCKS} equal-time blocks, expanding-window walk-forward, training labels purged so "
             "that t + h is before the test block (research/validation.py). Alpha chosen per fold on the last 20% "
             f"of the training data from {list(ALPHAS)}.",
-            "* Overlapping labels make neighbouring rows dependent: the effective sample size is roughly n / h, "
-            "and fold-to-fold variation is a better guide to uncertainty than any single number.", ""]
+            "* Overlapping labels and volatility clustering make neighbouring rows dependent. "
+            "No independence-based effective sample size is claimed; inspect fold stability.", ""]
     return "\n".join(out)
 
 
@@ -141,12 +135,12 @@ def main(argv=None) -> None:
     ap.add_argument("--out", default=str(ROOT / "reports" / "baseline_ridge"))
     args = ap.parse_args(argv)
     t0 = time.time()
-    grid = G.build_grid(args.start, args.end, cache_dir=ROOT / "data" / "derived")
+    grid = G.build_grid(args.start, args.end, cache_dir=ROOT / "data" / "derived", full=False)
     print(f"grid: {len(grid):,} seconds in {time.time() - t0:.0f} s", flush=True)
     feats = F.build(grid)
     stale = {n: int(grid[f"{n}_stale"].sum()) for n in ("spot", "spot_trade", "perp", "perp_trade")}
     tt = G.time_index(grid)
-    meta = {"generated": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M UTC"),
+    meta = {"research_code": A.source_signature(), "generated": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M UTC"),
             "start": str(tt[0]), "end": str(tt[-1]), "grid_seconds": int(len(grid)),
             "invalid_seconds": int((~grid["valid"]).sum()), "invalid_share": float((~grid["valid"]).mean()),
             "stale_by_stream": stale, "holdout_start_bound": str(D.holdout_start()),

@@ -23,9 +23,21 @@ import numpy as np
 WINSOR_Q = 0.001  # clip each feature at its training 0.1% / 99.9% quantiles
 
 
+def ridge_solve(Z: np.ndarray, y: np.ndarray, alpha: float) -> np.ndarray:
+    """beta = (Z'Z + alpha * n * I)^-1 Z'y, with no preprocessing of Z."""
+    if alpha < 0 or not np.isfinite(alpha):
+        raise ValueError("alpha must be finite and non-negative")
+    if alpha == 0:
+        # Normal equations are singular for constant or linearly dependent inputs.
+        return np.linalg.lstsq(Z, y, rcond=None)[0]
+    n, k = Z.shape
+    return np.linalg.solve(Z.T @ Z + alpha * n * np.eye(k), Z.T @ y)
+
+
 @dataclass
 class Ridge:
     alpha: float = 1e-3
+    q: float = WINSOR_Q  # 0 turns winsorisation off
     lo_: np.ndarray = field(default=None, repr=False)
     hi_: np.ndarray = field(default=None, repr=False)
     mean_: np.ndarray = field(default=None, repr=False)
@@ -35,22 +47,71 @@ class Ridge:
     def _z(self, X: np.ndarray) -> np.ndarray:
         return (np.clip(X, self.lo_, self.hi_) - self.mean_) / self.std_
 
-    def fit(self, X: np.ndarray, y: np.ndarray) -> "Ridge":
+    def _prep_fit(self, X: np.ndarray) -> np.ndarray:
+        """Fit the clipping bounds, means and standard deviations on X; return the standardised X."""
         X = np.asarray(X, dtype=float)
-        y = np.asarray(y, dtype=float)
-        self.lo_ = np.quantile(X, WINSOR_Q, axis=0)
-        self.hi_ = np.quantile(X, 1 - WINSOR_Q, axis=0)
+        if X.ndim != 2 or not len(X) or not X.shape[1] or not np.isfinite(X).all():
+            raise ValueError("ridge requires a nonempty, finite two-dimensional feature matrix")
+        if not 0 <= self.q < 0.5:
+            raise ValueError("winsorisation q must be in [0, 0.5)")
+        if self.q > 0:
+            self.lo_ = np.quantile(X, self.q, axis=0)
+            self.hi_ = np.quantile(X, 1 - self.q, axis=0)
+        else:  # no clipping, not even of later rows at the training range
+            self.lo_, self.hi_ = np.full(X.shape[1], -np.inf), np.full(X.shape[1], np.inf)
         Xc = np.clip(X, self.lo_, self.hi_)
         self.mean_ = Xc.mean(axis=0)
         sd = Xc.std(axis=0)
         self.std_ = np.where(sd > 0, sd, 1.0)
-        Z = (Xc - self.mean_) / self.std_
-        n, k = Z.shape
-        self.coef_ = np.linalg.solve(Z.T @ Z + self.alpha * n * np.eye(k), Z.T @ y)
+        return (Xc - self.mean_) / self.std_
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "Ridge":
+        y = np.asarray(y, dtype=float)
+        if y.ndim != 1 or len(y) != len(X) or not np.isfinite(y).all():
+            raise ValueError("target must be finite and match the feature rows")
+        Z = self._prep_fit(X)
+        self.coef_ = ridge_solve(Z, y, self.alpha)
         return self
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         return self._z(np.asarray(X, dtype=float)) @ self.coef_
+
+
+PCA_TOL = 1e-10  # a component counts as nonzero if its singular value is above PCA_TOL * the largest
+
+
+@dataclass
+class PCARidge(Ridge):
+    """Ridge on principal-component scores of the clipped and standardised features (research/redundancy.py).
+
+    Same clipping and z-scoring as Ridge, fitted on the training rows; then S = Z V_k, with V from the SVD of the
+    training Z. The scores are not whitened, clipped or rescaled, and the ridge on S uses the same alpha * n * I.
+    With every nonzero component kept, V is a rotation and the predictions equal Ridge's (apart from rounding).
+    ``k=None`` keeps every nonzero component. ``beta_`` is the implied coefficient vector on the standardised
+    features (V_k @ coef_).
+    """
+    k: int | None = None
+    V_: np.ndarray = field(default=None, repr=False)
+    s_: np.ndarray = field(default=None, repr=False)
+    beta_: np.ndarray = field(default=None, repr=False)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> "PCARidge":
+        Z = self._prep_fit(X)
+        _, s, vt = np.linalg.svd(Z, full_matrices=False)
+        nz = int((s > PCA_TOL * s[0]).sum())
+        k = nz if self.k is None else min(self.k, nz)
+        V = vt[:k].T
+        V = V * np.where(V.sum(axis=0) < 0, -1.0, 1.0)  # sign convention, for the reports only
+        self.V_, self.s_ = V, s
+        self.coef_ = ridge_solve(Z @ V, np.asarray(y, dtype=float), self.alpha)
+        self.beta_ = V @ self.coef_
+        return self
+
+    def scores(self, X: np.ndarray) -> np.ndarray:
+        return self._z(np.asarray(X, dtype=float)) @ self.V_
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return self.scores(X) @ self.coef_
 
 
 # ---------------------------------------------------------------------------------------------
@@ -126,5 +187,6 @@ class Tree:
     def predict(self, X) -> np.ndarray:
         if self.lib == "xgb":
             import xgboost as xgb
-            return self.model_.predict(xgb.DMatrix(X))
+            # Native Booster.predict uses every tree unless the range is explicit.
+            return self.model_.predict(xgb.DMatrix(X), iteration_range=(0, self.best_rounds_))
         return np.asarray(self.model_.predict(X))

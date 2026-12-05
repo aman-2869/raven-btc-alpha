@@ -1,12 +1,13 @@
 """H1 mechanism check: does the Stage 4 residual LightGBM (h = 5) owe its gain to the depth features?
 
-    python -m research.attribution                       # Stage 4 model on basic ridge -> reports/h1_attribution.md
-    python -m research.attribution --model resref_lgbm   # on the reference ridge -> reports/h1_attribution_resref.md
+    python -m research.attribution --h 5                 # residual LightGBM on basic ridge -> reports/h1_attribution_h5.md
+    python -m research.attribution --h 30
+    python -m research.attribution --model resref_lgbm   # on the reference ridge -> reports/h1_attribution_resref_h5.md
 
-DECISIONS.md entry 1 fixed the test: H1's mechanism is falsified, even though residual boosting
-improves, if the depth features carry no weight in the residual model (grouped permutation importance
-not above zero) and enhanced ridge recovers less than half of boosting's gain. The second condition
-already holds (enhanced ridge is worse than basic ridge), so the grouped permutation importance decides.
+These are exploratory model diagnostics, not causal identification or a test
+that proves a mechanism absent. The depth group was specified after earlier
+Stage 4 outcomes; those outcomes were superseded by the correctness audit.
+Permutation shuffling can break feature relationships and time dependence.
 
 The depth group (H1: "the liquidity available to absorb" order flow). Entry 1 did not list it, so it
 was written down here on 2 Dec after the Stage 4 results but before any importance was computed: every
@@ -15,13 +16,14 @@ feature that measures resting liquidity or divides flow by it.
 * best-level depth and its changes: logd1_*, dlogd1_*_5s, logd1_std_spot_30s;
 * depth-normalised flow (the protected H1 variables): ofi_depth_spot_5s, aggr_depth_spot_5s,
   pflow_sdepth_5s;
-* the 10-level book: every F5_depth feature.
+* the 10-level book: every F5_depth feature (absent from the final, best bid/ask experiment of 4 Dec,
+  where the group is the eight best-level columns above).
 
 Queue imbalance (qi_*) is *not* in the group: it is a ratio of the two sides, not an amount of
 liquidity, and it is already in basic ridge. Liquidity *flows* (F4: depletion, replenishment,
 cancellation) are reported as their own family, not counted as depth.
 
-Per outer fold, reusing the Stage 4 choices (hyperparameters, rounds, gamma) from res_lgbm_h5.json:
+Per outer fold, reusing the Stage 4 choices (hyperparameters, rounds, gamma) from the versioned residual prediction artifact:
 
 1. Rebuild the out-of-fold ridge errors and the screened features, refit the tree, and check its test
    predictions against the stored ones.
@@ -47,12 +49,12 @@ from research import evaluate as E
 from research import features as F
 from research.build_features import DERIVED
 from research.models import Tree
-from research.residual import GAMMAS, oof_ridge
-from research.selection import Screen
+from research.residual import prepare_fold, select_residual
 from research.tabular import N_BLOCKS, OOF, load, ref_matrix
-from research.validation import inner_split, walk_forward
+from research.validation import walk_forward
+from research import artifacts as A
+from research.tabular import latest_features
 
-H = 5
 REPEATS = 5
 DEPTH = (["logd1_spot", "logd1_perp", "dlogd1_spot_5s", "dlogd1_perp_5s", "logd1_std_spot_30s",
           "ofi_depth_spot_5s", "aggr_depth_spot_5s", "pflow_sdepth_5s"]
@@ -64,49 +66,53 @@ def family(col: str) -> str:
     return "F2_mlofi" if col.startswith("mlofi_pc") else F.FAMILY[col]
 
 
-def fit_resid(Xtr, res, ttr, ytr, r_oof, params):
-    """Residual tree as in Stage 4 with fixed params: early-stop on the inner block, choose gamma, refit."""
-    fit, val = inner_split(ttr, H)
-    m = Tree("lgbm", params).fit(Xtr[fit], res[fit], Xtr[val], res[val])
-    pv = m.predict(Xtr[val])
-    sc = {g: E.r2_zero(ytr[val], r_oof[val] + g * pv) for g in GAMMAS}
-    gamma = max(sc, key=sc.get)
-    rounds = m.best_rounds_
-    m.refit(Xtr, res)
-    return m, gamma, rounds
+def fit_resid(prepared, y, params):
+    """Retune stopping and gamma on the independent inner block, then refit."""
+    best, _ = select_residual("lgbm", [params], prepared, y)
+    model = Tree("lgbm", params)
+    model.best_rounds_ = best['rounds']
+    model.refit(prepared['Xtrain'], prepared['res'][prepared['valid']])
+    return model, best['gamma'], best['rounds']
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", default="res_lgbm", choices=["res_lgbm", "resref_lgbm"])
-    model = ap.parse_args(argv).model
-    report = REPORT if model == "res_lgbm" else REPORT.with_name(REPORT.name + "_resref")
-    t, y, Xfull, Xbasic = load(H)
+    ap.add_argument("--h", type=int, default=5, choices=[5, 30])
+    args = ap.parse_args(argv)
+    model, H = args.model, args.h
+    report = REPORT.with_name(REPORT.name + ("" if model == "res_lgbm" else "_resref") + f"_h{H}")
+    path = latest_features()
+    t, y, Xfull, Xbasic = load(H, path)
     if model == "resref_lgbm":
         Xbasic = ref_matrix(Xbasic, Xfull)  # the anchor ridge's inputs
-    J = json.loads((OOF / f"{model}_h{H}.json").read_text())
-    P = pd.read_parquet(OOF / f"{model}_h{H}.parquet")
+    J = A.metadata(OOF / f"{model}_h{H}.parquet", "oof")["fold_info"]
+    P = A.read_frame(OOF / f"{model}_h{H}.parquet", "oof",
+                     input_id=A.metadata(path, "features")["id"], horizon=H)
     rows, meta = [], []
     for fo, jf in zip(walk_forward(t, H, N_BLOCKS), J):
-        assert fo.k == jf["fold"]
+        if fo.k != jf["fold"]:
+            raise ValueError("stored attribution folds do not match the current experiment")
         tr, te = fo.train, fo.test
         ttr, ytr = t[tr], y[tr]
         ridge_te = P.loc[P.fold == fo.k, "ridge"].to_numpy()
-        r_oof = oof_ridge(Xbasic[tr], ytr, ttr, H, jf["alpha"])
-        res = ytr - r_oof
-        scr = Screen(F.FULL_FEATURES).fit(Xfull[tr])
-        assert scr.kept == jf["features"]
+        prepared = prepare_fold(Xbasic[tr], Xfull.loc[tr], ytr, ttr, H)
+        scr = prepared['screen']
+        if scr.kept != jf['features']:
+            raise ValueError("attribution feature selection differs from residual fit; rerun Stage 4")
         cols = scr.kept
-        Xtr = scr.transform(Xfull[tr]).to_numpy(np.float32)
-        Xte = scr.transform(Xfull[te]).to_numpy(np.float32)
+        Xtr = prepared['Xtrain']
+        Xte = scr.transform(Xfull.loc[te]).to_numpy(np.float32)
         params, gamma = jf["best"]["params"], jf["gamma"]
 
         m = Tree("lgbm", params)
         m.best_rounds_ = jf["best"]["rounds"]
-        m.refit(Xtr, res)
+        m.refit(Xtr, prepared["res"][prepared["valid"]])
         tree_te = m.predict(Xte)
         stored = P.loc[P.fold == fo.k, "tree"].to_numpy()
         max_diff = float(np.max(np.abs(tree_te - stored)))
+        if not np.allclose(tree_te, stored, rtol=1e-6, atol=1e-8):
+            raise ValueError("attribution refit does not reproduce stored residual predictions")
         yte = y[te]
         base_pred = ridge_te + gamma * tree_te
         d = {"t": t[te], "fold": fo.k, "y": yte, "full": base_pred, "ridge": ridge_te}
@@ -126,16 +132,18 @@ def main(argv=None):
 
         shap = m.model_.predict(Xte, pred_contrib=True)[:, :-1]
         a = np.abs(shap).mean(axis=0)
-        shap_share = {g: float(a[[cols.index(c) for c in gc]].sum() / a.sum()) for g, gc in groups.items()}
-        top = sorted(zip(cols, a / a.sum()), key=lambda p: -p[1])[:15]
+        shares = a / a.sum() if a.sum() > 0 else np.zeros_like(a)
+        shap_share = {g: float(shares[[cols.index(c) for c in gc]].sum()) for g, gc in groups.items()}
+        top = sorted(zip(cols, shares), key=lambda p: -p[1])[:15]
 
         abl = {}
-        for name, keep in {"no depth": [c for c in cols if c not in DEPTH],
-                           "depth only": [c for c in cols if c in DEPTH]}.items():
-            idx = [cols.index(c) for c in keep]
-            ma, ga, ra = fit_resid(Xtr[:, idx], res, ttr, ytr, r_oof, params)
-            d[f"abl::{name}"] = ridge_te + ga * ma.predict(Xte[:, idx])
-            abl[name] = {"gamma": ga, "rounds": ra, "n_features": len(keep)}
+        for name, keep in {"no depth": [c for c in Xfull.columns if c not in DEPTH],
+                           "depth only": [c for c in Xfull.columns if c in DEPTH]}.items():
+            ab = prepare_fold(Xbasic[tr], Xfull.loc[tr], ytr, ttr, H, features=keep)
+            ma, ga, ra = fit_resid(ab, ytr, params)
+            xa = ab['screen'].transform(Xfull.loc[te]).to_numpy(np.float32)
+            d[f"abl::{name}"] = ridge_te + ga * ma.predict(xa)
+            abl[name] = {"gamma": ga, "rounds": ra, "n_features": len(ab['screen'].kept)}
         rows.append(pd.DataFrame(d))
         meta.append({"fold": fo.k, "max_abs_diff_vs_stage4": max_diff, "groups": groups, "shap_share": shap_share,
                      "top_shap": [(c, float(s)) for c, s in top], "ablations": abl})
@@ -145,11 +153,11 @@ def main(argv=None):
     D = pd.concat(rows)
     y, folds, full = D["y"].to_numpy(), D["fold"].to_numpy(), D["full"].to_numpy()
     anchor_name = "basic ridge" if model == "res_lgbm" else "the reference ridge (basic + Bybit perp QI)"
-    out = [f"# H1 mechanism check: attribution of the residual LightGBM on {anchor_name} (h = 5 s, `{model}`)", "",
+    out = [f"# H1 mechanism check: attribution of the residual LightGBM on {anchor_name} (h = {H} s, `{model}`)", "",
            f"Generated {pd.Timestamp.now(tz='UTC'):%Y-%m-%d %H:%M} UTC by `python -m research.attribution`. "
            "Development data only; the frozen holdout was not read.", "",
-           "Depth group (fixed before computing, see the module docstring): "
-           + ", ".join(f"`{c}`" for c in DEPTH) + ".", "",
+           "Depth group (fixed before computing, see the module docstring), columns present in this build: "
+           + ", ".join(f"`{c}`" for c in DEPTH if c in Xfull) + ".", "",
            "Refit check, largest |difference| from the stored Stage 4 tree predictions, by fold: "
            + ", ".join(f"{m_['max_abs_diff_vs_stage4']:.1e}" for m_ in meta) + ".", "",
            "## Grouped permutation importance (test blocks)", "",
@@ -165,7 +173,7 @@ def main(argv=None):
     for c in sorted(perm_cols, key=lambda c: -(D[c] - (y - full) ** 2).mean()):
         g = c[6:]
         dl = D[c].to_numpy() - (y - full) ** 2
-        mm, lo, hi = E.block_bootstrap_mean(dl)
+        mm, lo, hi = E.segment_block_bootstrap(dl, D["t"].to_numpy(), folds)
         byf = {int(k): float(dl[folds == k].mean()) for k in np.unique(folds)}
         pos = sum(v > 0 for v in byf.values())
         above = pos >= 4 and lo > 0
@@ -184,7 +192,7 @@ def main(argv=None):
         p = D[f"abl::{name}"].to_numpy()
         summary["ablation"][name] = {"r2_zero": E.r2_zero(y, p)}
         for ref_name, ref in ((anchor_name, D["ridge"].to_numpy()), ("all features", full)):
-            c = E.improvement(y, ref, p, folds)
+            c = E.improvement(y, ref, p, folds, t=D["t"].to_numpy())
             summary["ablation"][name][f"vs {ref_name}"] = c
             out.append(f"| residual LightGBM, {name} | {E.r2_zero(y, p):+.5f} | {ref_name} | {c['r2_gain']:+.5f} | "
                        f"[{c['ci_lo']:+.5f}, {c['ci_hi']:+.5f}] | {c['folds_positive']}/5 | "

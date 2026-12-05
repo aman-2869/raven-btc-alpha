@@ -34,11 +34,10 @@ Timestamps (all int64 microseconds since epoch, UTC)
 
 Ids and anomaly flags (same bitmask as the Binance datasets)
 ------------------------------------------------------------
-* ``bbo.update_id`` = ``u``. It rose by exactly 1 per message in the live
-  sample, so a jump is flagged ``id_gap`` (pushes missed). Bybit resends an
-  unchanged level-1 book every 3 s with the *same* ``u``: those rows carry
-  ``duplicate_id`` and are expected. ``u`` restarting from 1 after a Bybit
-  service restart shows up as ``id_regression``.
+* ``bbo.update_id`` = ``u``. Equal IDs can be expected unchanged snapshots.
+  Regressions are flagged; u=1 resets the high-water mark after a service
+  restart. Jumps are not counted as definite lost messages: the level-1 API
+  does not promise every internal update is delivered.
 * ``trade``: spot trade ids are numeric and consecutive (verified live), stored
   in ``trade_id_num`` and checked for gaps exactly like Binance aggTrade ids.
   Perpetual trade ids are UUIDs: no gap detection is possible, only ``seq``
@@ -223,11 +222,13 @@ def parse_bbo(
         flags |= FLAG_ZERO_SPREAD
     if bid_qty == 0 or ask_qty == 0:
         flags |= FLAG_ZERO_QTY
-    flags |= _id_flags(u, state.prev_id, consecutive=True)
-    missing = u - state.prev_id - 1 if flags & FLAG_ID_GAP else 0
+    # Level-1 update IDs are ordered, but the API does not promise that every
+    # internal update is pushed. A jump is not a count of lost messages.
+    flags |= _id_flags(u, state.prev_id, consecutive=False)
+    missing = 0
 
     row = (ts_local, ts_exchange, ts_engine, u, seq, bid_px, bid_qty, ask_px, ask_qty, session_id, recv_seq, flags)
-    if state.prev_id is None or u > state.prev_id:
+    if state.prev_id is None or u > state.prev_id or u == 1:
         state.prev_id = u
     return [row], missing
 

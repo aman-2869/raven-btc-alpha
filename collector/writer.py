@@ -174,6 +174,7 @@ class ParquetSink:
         self.last_write_wall: float | None = None
         self.backpressure_waits = 0
         self.failed: BaseException | None = None
+        self._stop_flusher = False
 
     # ---- called from receive loops (event-loop thread) --------------------
     def add(self, spec: StreamSpec, row: tuple) -> None:
@@ -235,12 +236,13 @@ class ParquetSink:
         last_exc: BaseException | None = None
         for attempt in (1, 2):
             try:
-                table = build_table(spec.channel, rows, symbol=spec.symbol, venue=spec.venue, run_id=self.run_id)
+                def persist():
+                    table = build_table(spec.channel, rows, symbol=spec.symbol, venue=spec.venue, run_id=self.run_id)
+                    return write_parquet_atomic(table, path, compression=self.compression, metadata=meta,
+                                                fsync=self.fsync)
                 res = await loop.run_in_executor(
                     self._executor,
-                    lambda: write_parquet_atomic(
-                        table, path, compression=self.compression, metadata=meta, fsync=self.fsync
-                    ),
+                    persist,
                 )
                 break
             except Exception as e:  # disk full, permission, schema bug...
@@ -276,13 +278,18 @@ class ParquetSink:
 
     async def run_flusher(self, tick: float = 1.0) -> None:
         """Background task: flush due buffers until cancelled. Raises on writer failure."""
-        while True:
+        while not self._stop_flusher:
             try:
                 await asyncio.wait_for(self._flush_now.wait(), timeout=tick)
             except asyncio.TimeoutError:
                 pass
             self._flush_now.clear()
             await self.flush()
+
+    def stop_flusher(self) -> None:
+        """Finish the current write batch before exiting; cancellation loses detached buffers."""
+        self._stop_flusher = True
+        self._flush_now.set()
 
     async def close(self) -> None:
         """Final drain on shutdown: flush everything, then stop the thread."""

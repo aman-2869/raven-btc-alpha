@@ -75,6 +75,18 @@ collector. The agent:
   * After I decided to add Bybit perp queue imbalance to the reference ridge, the agent added `ridge_ref` and an anchor option for the residual models, reran residual LightGBM and the depth check on it, and tested the narrow result with longer bootstrap blocks.
   * Then, at my request, it ran XGBoost and CatBoost on the reference ridge's errors and checked LightGBM's narrow pass with a Bonferroni-adjusted interval.
   * Full rerun, after I approved it: the agent rebuilt the features up to the holdout bound and reran every model, both residual anchors and both attributions. It kept the preliminary outputs for comparison, repeated the feature-delay leakage check, and applied the entry 1 rule to the final numbers.
+  * Redundancy study, from a brief I wrote and a proposal I approved:
+    * The agent read the code first and found several problems:
+      * an exact linear dependency among enhanced ridge's inputs, which the pairwise Spearman screen cannot see;
+      * basic ridge not being a subset of enhanced ridge;
+      * screening fitted outside the inner tuning split;
+      * a bootstrap whose blocks crossed gaps and fold boundaries.
+    * It wrote the pre-registration into DECISIONS.md before running anything: arms, the 8 primary tests,
+      Bonferroni level, equivalence margins and predictions. Before running, it made three loose points precise
+      there.
+    * It wrote `research/redundancy.py`, the gap-aware bootstrap, a PCA ridge and 14 tests.
+    * Implementation checks (reproducing the stored ridges, and invariance under a full PCA rotation) must pass
+      before the report tabulates any result.
 
 Things the agent's probe found that the docs pages it read did not answer:
 * Spot `bookTicker` has no exchange timestamp, which confirmed the brief's warning.
@@ -100,3 +112,71 @@ lesson: "tested" has to mean tested in the environment where the code will actua
 
 _To fill in. I need to be able to explain every line in the walkthrough; I will note here which parts I reviewed
 line by line and which tests I ran myself._
+
+
+### 2026-12-03 — Codex audit and cleanup
+
+The user asked Codex to audit and repair the project against the Raven PDF.
+Codex inspected the collector, research pipeline, tests, notebooks and existing
+uncommitted redundancy changes; read the brief as requirements; checked primary
+library/exchange documentation; implemented fixes and added regression cases.
+Changes include depth availability/invalidity, chronological residual targets,
+inner preprocessing, XGBoost early stopping, gap-aware uncertainty, artifact
+provenance, writer draining and cleanup of unused code/dependencies. The detailed
+findings and commands are recorded in docs/AUDIT.md.
+
+An important failure of the earlier AI-assisted implementation: its tests accepted
+exchange-millisecond cancellation matching as causal because the final matched
+quantity was assigned a late timestamp. That did not test whether a later arrival
+could rewrite an earlier feature. The audit added the missing prefix counterexample
+and removed that implementation. Similarly, the earlier passing tests did not catch
+validation labels entering residual fitting through bidirectional cross-fits.
+These are findings by the assistant; this log does not claim the user independently
+verified or caught them. The user still needs to review and be able to explain the
+submitted changes. No AI-generated hypothesis success, final holdout result,
+identity, CV, commit, submission or human review was fabricated.
+
+
+### 2026-12-03 — submission cleanup
+
+At the user's request, Codex produced the ordered completion plan in README.md and
+removed superseded derived outputs/reports, duplicate presentation material and
+reproducible scratch files. It replaced the feature-planning draft with a concise
+reference to the implemented code. It preserved the dated logs rather than
+rewriting the claimed experiment chronology, retained raw capture and live logs,
+and did not evaluate the holdout or select a final model. References above to
+removed exploratory files describe work performed earlier, not files still
+included in the submission.
+
+
+### 2026-12-04: final experiment and single-use holdout evaluator (Claude Code)
+
+At my request ("rest go", after the agent listed what was left), the agent:
+* filled in my name and email in the README;
+* restricted the final experiment to best bid/ask inputs;
+* made the four required Binance streams alone decide which rows are eligible;
+* split the per-fold fitting into shared functions;
+* wrote `research/final.py` with selection, rehearsal and a single-use holdout evaluation, and
+  `tests/test_final.py` with 9 synthetic-data tests;
+* rehearsed the whole final path on development data only (the last 20% as a stand-in holdout). The rehearsal
+  crashed on rows from before the Bybit collector started; the agent set the four Bybit features to 0 there,
+  added a test and recorded the change in DECISIONS.md;
+* checked on real development data that features computed on a shorter window equal those computed on a longer
+  one, which the evaluator relies on;
+* wrote the protocol into DECISIONS.md before running anything;
+* added `scripts/final_dev.sh` and `scripts/make_sample.py`.
+
+It did not stop the capture, set `CAPTURE_END`, read the holdout or commit.
+
+
+### 2026-12-04 (later): capture stop and final development run (Claude Code)
+
+At my request ("i think we can stop capture now"), the agent:
+* stopped the three collectors with SIGTERM;
+* set `CAPTURE_END` from the last files' Parquet statistics, without reading holdout values;
+* regenerated the quality report;
+* ran `scripts/final_dev.sh`.
+
+When the pooled R² came out far below the earlier figures, it checked whether 3 December's data were faulty. It
+looked at return sizes, message rates and spreads, found a genuine high-activity period, and updated the README
+and DECISIONS. It did not read the holdout or commit.

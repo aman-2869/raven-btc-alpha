@@ -50,18 +50,3 @@ def test_block_bootstrap_covers_the_mean_and_detects_a_real_gain():
     assert c["improves"] and c["folds_positive"] == 5
     c0 = E.improvement(y, np.zeros_like(y), np.zeros_like(y), np.repeat(np.arange(1, 6), 6000))
     assert not c0["improves"]
-
-
-def test_purged_kfold_has_no_overlapping_label_windows_and_covers_every_row():
-    from research.validation import purged_kfold
-    t = np.arange(10_000) * 1 + np.r_[np.zeros(5000, int), np.full(5000, 400)]  # a gap in the middle
-    h = 30
-    held_all = np.zeros(t.size, bool)
-    for fit, held in purged_kfold(t, h, 5):
-        assert not (fit & held).any()
-        held_all |= held
-        lo, hi = t[held].min(), t[held].max()
-        f = t[fit]
-        # every fitting row's label window [t, t+h] is disjoint from every held window [lo, hi+h]
-        assert ((f + h < lo) | (f > hi + h)).all()
-    assert held_all.all()

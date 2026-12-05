@@ -19,7 +19,4 @@ scipy==1.18.1
 lightgbm==4.7.0
 xgboost==3.4.1
 catboost==1.2.10
-torch==2.15.0
 # macOS: lightgbm and xgboost need an OpenMP runtime (libomp.dylib). The usual fix is `brew install libomp`.
-# This machine avoids a system-wide install instead: both libraries were pointed at the copy that torch ships
-# inside .venv (install_name_tool -add_rpath @loader_path/../../torch/lib, then codesign -s -). See README.

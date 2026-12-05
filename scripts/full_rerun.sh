@@ -1,9 +1,10 @@
-#!/bin/zsh
+#!/usr/bin/env bash
 # Rebuild features on all development data and rerun every model, both residual anchors, both attributions and the report.
 # About 70 min on an M5. Never reads the frozen holdout (the loaders refuse it).
-set -e
+set -euo pipefail
 cd "$(dirname "$0")/.."
 P=.venv/bin/python
+$P -m pytest -q
 echo "== start $(date -u)"
 $P -m research.build_features
 echo "== features done $(date -u)"

@@ -42,20 +42,27 @@ class GroupPCA:
     std_: np.ndarray = field(default=None, repr=False)
     comp_: np.ndarray = field(default=None, repr=False)
     explained_: np.ndarray = field(default=None, repr=False)
+    fill_: pd.Series | None = field(default=None, repr=False)
 
     def fit(self, X: pd.DataFrame) -> "GroupPCA":
-        Z = X[self.cols].to_numpy(float)
+        clean = X[self.cols].replace([np.inf, -np.inf], np.nan)
+        self.fill_ = clean.median().fillna(0.0)
+        Z = clean.fillna(self.fill_).to_numpy(float)
         self.mean_, self.std_ = Z.mean(0), Z.std(0)
         self.std_[self.std_ == 0] = 1.0
         Z = (Z - self.mean_) / self.std_
         _, s, vt = np.linalg.svd(Z - Z.mean(0), full_matrices=False)
+        self.k = min(self.k, len(vt))
         self.comp_ = vt[: self.k]
-        self.comp_ *= np.sign(self.comp_.sum(axis=1, keepdims=True))  # PC1 > 0 means net bid-side flow
-        self.explained_ = (s ** 2 / (s ** 2).sum())[: self.k]
+        # A zero-sum loading is a valid contrast, not a zero component.
+        self.comp_ *= np.where(self.comp_.sum(axis=1, keepdims=True) < 0, -1.0, 1.0)
+        total = (s ** 2).sum()
+        self.explained_ = (s ** 2 / total if total > 0 else np.zeros_like(s))[: self.k]
         return self
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
-        Z = (X[self.cols].to_numpy(float) - self.mean_) / self.std_
+        clean = X[self.cols].replace([np.inf, -np.inf], np.nan).fillna(self.fill_)
+        Z = (clean.to_numpy(float) - self.mean_) / self.std_
         pcs = pd.DataFrame(Z @ self.comp_.T, index=X.index, columns=[f"{self.prefix}{i + 1}" for i in range(self.k)])
         return pd.concat([X.drop(columns=self.cols), pcs], axis=1)
 
@@ -67,8 +74,11 @@ class Screen:
     kept: list[str] = field(default_factory=list)
     dropped: dict[str, str] = field(default_factory=dict)  # feature -> reason
     pca: GroupPCA | None = None
+    fill_: pd.Series | None = field(default=None, repr=False)
 
     def fit(self, X: pd.DataFrame) -> "Screen":
+        self.kept, self.dropped, self.pca = [], {}, None
+        X = X[self.features].replace([np.inf, -np.inf], np.nan)
         mlofi = [c for c in self.features if c in F.MLOFI]
         if mlofi:
             self.pca = GroupPCA(mlofi).fit(X)
@@ -93,9 +103,12 @@ class Screen:
                     continue
             keep.append(c)
         self.kept = keep
+        if not keep:
+            raise ValueError("screen removed every feature")
+        self.fill_ = X[keep].median().fillna(0.0)
         return self
 
     def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         if self.pca is not None:
             X = self.pca.transform(X[self.features])
-        return X[self.kept]
+        return X[self.kept].replace([np.inf, -np.inf], np.nan).fillna(self.fill_)

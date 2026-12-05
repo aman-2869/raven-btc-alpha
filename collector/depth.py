@@ -95,6 +95,14 @@ class DepthOptions:
     snapshot_delay: float = 1.0  # wait after the first buffered diff before requesting
     max_snapshot_backoff: float = 300.0
 
+    def __post_init__(self):
+        if self.levels != 10:
+            raise ValueError("the persisted book schema requires exactly 10 levels")
+        if self.snapshot_limit not in (100, 500, 1000):
+            raise ValueError("snapshot_limit must be 100, 500 or 1000 for both venues")
+        if self.min_snapshot_interval <= 0 or self.snapshot_delay < 0:
+            raise ValueError("snapshot intervals must be positive (delay may be zero)")
+
 
 class _VenueRuntime:
     """Per-session glue between the socket, BookSync, the snapshot fetcher and the sink."""

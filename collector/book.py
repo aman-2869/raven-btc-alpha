@@ -186,7 +186,11 @@ class BookSync:
         self.book_id = s.last_update_id
         self.state = "bridging"
         buffered, self.buffer = self.buffer, []
-        return self._bridge(buffered)
+        events = self._bridge(buffered)
+        for event in events:
+            if isinstance(event, Invalid):
+                event.ts_local = max(event.ts_local, s.ts_local)
+        return events
 
     # ------------------------------------------------------------------
     def _bridge(self, diffs: list) -> list:

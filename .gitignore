@@ -7,11 +7,12 @@ __pycache__/
 .DS_Store
 
 # Captured data, logs and generated reports (large / machine-specific)
-data/
+data/*
 !data/sample/
 logs/
 reports/*.md
 reports/*.json
+reports/*.png
 !reports/.gitkeep
 
 # Secrets (none are needed for the public feeds)
@@ -20,3 +21,8 @@ reports/*.json
 
 # Training artefacts written by CatBoost
 catboost_info/
+
+# Local review scratch files and editor-specific approvals
+tmp/
+.claude/
+.ruff_cache/

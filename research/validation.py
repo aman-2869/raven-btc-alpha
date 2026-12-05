@@ -34,6 +34,10 @@ class Fold:
 
 def blocks(t: np.ndarray, n_blocks: int) -> np.ndarray:
     """Edges of ``n_blocks`` equal-time blocks over [t.min(), t.max()]."""
+    if type(n_blocks) is not int or n_blocks < 2 or len(t) < n_blocks:
+        raise ValueError("need at least two blocks and at least one timestamp per block")
+    if np.asarray(t).ndim != 1 or not np.all(np.diff(t) > 0):
+        raise ValueError("timestamps must be strictly increasing and unique")
     return np.linspace(t.min(), t.max() + 1, n_blocks + 1).round().astype(np.int64)
 
 
@@ -49,6 +53,8 @@ def walk_forward(t: np.ndarray, h: int, n_blocks: int = 6) -> list[Fold]:
     for k in range(1, n_blocks):
         test = (t >= edges[k]) & (t < edges[k + 1])
         train = purged_before(t, edges[k], h)
+        if not train.any() or not test.any():
+            raise ValueError(f"fold {k} has no training or test rows after purging; use a longer window")
         folds.append(Fold(k, train, test, int(edges[k]), int(edges[k + 1])))
     return folds
 
@@ -56,22 +62,11 @@ def walk_forward(t: np.ndarray, h: int, n_blocks: int = 6) -> list[Fold]:
 def inner_split(t: np.ndarray, h: int, inner_fraction: float = 0.2) -> tuple[np.ndarray, np.ndarray]:
     """(fit, validate) masks inside one training set: the last ``inner_fraction`` by time validates."""
     t = np.asarray(t, dtype=np.int64)
+    blocks(t, 2)
+    if not 0 < inner_fraction < 1 or h <= 0:
+        raise ValueError("need 0 < inner_fraction < 1 and h > 0")
     start = int(round(t.max() + 1 - (t.max() + 1 - t.min()) * inner_fraction))
-    return purged_before(t, start, h), t >= start
-
-
-def purged_kfold(t: np.ndarray, h: int, k: int = 5) -> list[tuple[np.ndarray, np.ndarray]]:
-    """(fit, held) masks for k equal-time blocks inside one training set, purged on both sides.
-
-    Used only to make out-of-fold predictions inside a training set (stacking, Stage 4), never to
-    score a model. A row may fit the model for block j only if its label window [t, t+h] does not
-    overlap any held-out label window: t + h < start_j before the block, t >= end_j + h after it.
-    """
-    t = np.asarray(t, dtype=np.int64)
-    edges = blocks(t, k)
-    out = []
-    for j in range(k):
-        held = (t >= edges[j]) & (t < edges[j + 1])
-        fit = purged_before(t, edges[j], h) | (t >= edges[j + 1] + h)
-        out.append((fit, held))
-    return out
+    fit, val = purged_before(t, start, h), t >= start
+    if not fit.any() or not val.any():
+        raise ValueError("inner split is empty after purging; use a longer training window")
+    return fit, val

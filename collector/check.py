@@ -65,6 +65,10 @@ def check(root: Path, last_hours: float | None, max_age_s: float, streams=STREAM
             continue
         cols = ["ts_local", "ts_exchange"] + (["book_valid"] if channel == "bookTop" else [])
         t = ds.dataset([str(f) for f in files], format="parquet").to_table(columns=cols)
+        if not t.num_rows:
+            print(f"{key:26} {len(files):>6}  NO ROWS")
+            ok = False
+            continue
         mm = pc.min_max(t["ts_local"]).as_py()
         age = (now_us - mm["max"]) / 1e6
         print(
