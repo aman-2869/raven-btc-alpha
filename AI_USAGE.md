@@ -180,3 +180,34 @@ At my request ("i think we can stop capture now"), the agent:
 When the pooled R² came out far below the earlier figures, it checked whether 3 December's data were faulty. It
 looked at return sizes, message rates and spreads, found a genuine high-activity period, and updated the README
 and DECISIONS. It did not read the holdout or commit.
+
+### 2026-12-05: commit and spline ridge test (Claude Code)
+
+At my request the agent committed the frozen state on a local branch, then tried another model. While checking its
+inputs it found that its own 4 Dec conclusion ("not a data error") was incomplete: some rows came from feeds delivered
+seconds late. It corrected the README and DECISIONS, fixed the test's design in DECISIONS before running it, and wrote
+`scripts/spline_candidate.py`. It did not read the holdout.
+
+### 2026-12-06: submission audit, final protocol and holdout (Claude Code)
+
+I asked the agent to check the whole repository against the brief before submission. It ran the tests and the
+sample, checked that the evaluator's code fingerprint still matched the frozen specification, and listed what was
+missing:
+* the holdout had never been evaluated;
+* the notebook and README still described the 3 Dec audit state;
+* there was no cost curve;
+* there was no `CV.pdf`;
+* three sections of this file were still placeholders for me.
+
+It asked me three questions before doing anything irreversible. I chose to adopt the late-delivery rule and
+`spline_lean1` before reading the holdout (it had recommended evaluating the 4 Dec freeze as committed), to add the
+cost curve, and to let it commit. It then:
+* wrote the amendment into DECISIONS.md before changing any code;
+* moved both pieces into `research/` (`lateness.py`, `tabular.py`, `final.py`) with tests;
+* reran `scripts/final_dev.sh`, wrote `scripts/cost_curve.py` and `scripts/export_evidence.py`;
+* regenerated the notebook from the versioned evidence and rewrote the README.
+
+One test it wrote passed or failed depending on the random draw. It used tiny random noise to stand for "no
+improvement". It caught this when the test failed after the candidate list changed, and replaced the noise with
+exact ties. It also corrected two claims about the collector in its README draft after checking them against
+the code.

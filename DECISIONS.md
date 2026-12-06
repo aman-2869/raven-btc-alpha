@@ -774,3 +774,133 @@ lets fold 5 dominate the pooled numbers and several of the comparisons.
 
 The holdout (from 21:13 UTC on 3 December) starts inside this period. Nothing in the protocol is changed in
 response. The evaluator's four equal-time holdout segments will show whether the regime persists.
+
+### 2026-12-05: delayed-feed rows, and a spline ridge test fixed before it is run
+
+_Written by the AI agent after I asked for another model ("maybe lets try spline ridge or another model"). The
+holdout is unread. The frozen specification of 4 Dec is committed (`2893918`) and unchanged by this test._
+
+**Correction to the 4 Dec entry.** It said feed latency was normal on 3 December, from samples taken every 3 hours.
+That missed delayed delivery. Per-second checks of the development period found 12 episodes in which a required
+Binance stream arrived more than 1 s late (up to 34 s), 11 on 1 December and one on 3 December. At 20:10–20:11 UTC on
+3 December the spot feed ran up to 21 s late, then "jumped" 99 bp when it reconnected. The eligibility rule checks
+that messages arrive, not that they are recent. With the stored `ridge_basic` predictions, rows touched by a delay are
+about 0.35% (5 s) and 0.5% (30 s) of the sample. Removing them moves R² from 0.01825 to 0.01771 at 5 s and from 0.00612
+to 0.00516 at 30 s. A nonlinear model on the spot-perp gap would be rewarded for predicting these false jumps.
+
+**Rows for this test.** The existing eligible rows, minus those with a required stream more than 1 s late (receive time
+minus exchange time) anywhere in the 300 s lookback, or the spot feed more than 1 s late anywhere from t to t + h.
+Spot quotes carry no exchange time, so the spot trades on the same connection stand in for them.
+
+**Models, all refitted on the same rows, folds and inner splits:**
+* `ridge_basic` and `ridge_ref`, as before.
+* `spline_ridge`: the 11 `ridge_ref` inputs as straight lines, plus bends. For each input and for `dbasis_5s` (perp
+  minus spot 5 s return), the bends are sign(x)·max(|x| − k, 0) at the 50%, 80% and 95% quantiles of |x| in the fitting
+  rows. The functions are odd, so mirrored inputs give mirrored forecasts and there is no drift term.
+* `spline_state`: `spline_ridge` plus each of the 11 inputs multiplied by market activity (`ntr_spot_30s`, standardised
+  on the fitting rows, clipped at ±3).
+Same penalty grid and clipping as the other ridges. No other variant will be tried in this test.
+
+**Decision.** The entry-1 rule, unchanged: gain > 0 in at least 4 of 5 folds and the 95% interval above zero, starting
+from `ridge_basic` and moving through `ridge_ref`, `spline_ridge`, `spline_state`. Fold 5 (3 December) has been seen
+and motivated the activity term, so a pass is optimistic evidence, and the holdout is the real test.
+If neither passes, that is reported, and neither replaces the selected model.
+
+**Result (5 Dec, development data only; `scripts/spline_candidate.py`, `docs/evidence/spline_candidate.json`).**
+
+| R² against zero | ridge_basic | ridge_ref | spline_ridge | spline_state |
+|---|---:|---:|---:|---:|
+| 5 s (231,825 rows) | 0.01755 | 0.01824 | **0.01930** | 0.01929 |
+| 30 s (231,479 rows) | **0.00480** | 0.00485 | 0.00522 | 0.00488 |
+
+- **5 s: `spline_ridge` passes.** It beats `ridge_ref` in 5 of 5 folds, with a 95% interval of [0.0061, 0.0248] bp².
+  `spline_state` adds nothing to it.
+- **30 s: nothing passes.** `spline_ridge` is ahead of `ridge_basic` in 4 of 5 folds, but the interval
+  [−0.0275, 0.1014] includes zero.
+- The intervals are not adjusted for the number of models tried on these folds. The frozen specification still names
+  `ridge_ref` at 5 s; adopting `spline_ridge` needs the research code, the eligibility rule and the specification
+  to be updated before the holdout is read.
+
+### 2026-12-05: leaner trees and leaner splines, fixed before they are run
+
+_My idea; the AI agent wrote out the definitions. Development data only, same rows, folds and inner splits as the
+spline test above. Holdout unread._
+
+**Reasoning.** The residual tree saw about 65 columns and lost to ridge, so most of them may be noise it overfits.
+`spline_ridge` has 47 coefficients against `ridge_ref`'s 11, so most of its bends may be unnecessary.
+
+**Models:**
+* `lgbm_lean`: `ridge_ref` + gamma × LightGBM on its errors. The tree sees 15 columns: the 11 `ridge_ref` inputs,
+  `ntr_spot_30s`, `logd1_spot`, `age_spot`, and `rv_60s`, the square root of the summed squared 1 s spot returns over
+  the last 60 s (past data only).
+* `lgbm_wide`: the control. Same anchor and tuning, with the tree on the full best bid/ask set.
+* `spline_lean1`: `ridge_ref` plus one bend, at the 80% quantile of |x|, for `qi_spot`, `qi_perp`, `ofi_spot_5s` and
+  `basis_dev` (15 coefficients).
+* `spline_lean2`: the same four inputs with two bends, at the 50% and 95% quantiles (19 coefficients).
+
+**Decision, per horizon.** A model passes if it beats `ridge_ref` under the entry-1 rule. If more than one passes,
+prefer the fewest coefficients among those that `spline_ridge` does not beat under the same rule. Intervals are not
+adjusted for the number of models tried on these folds.
+
+**Result (5 Dec; `scripts/lean_candidates.py`, `docs/evidence/lean_candidates.json`).** R² against zero, same rows as
+the spline test:
+
+| Model | coefficients / columns | 5 s | 30 s |
+|---|---|---:|---:|
+| ridge_ref | 11 | 0.01824 | 0.00485 |
+| spline_lean1 | 15 | **0.01930** | 0.00479 |
+| spline_lean2 | 19 | 0.01916 | 0.00470 |
+| spline_ridge | 47 | 0.01930 | 0.00522 |
+| lgbm_lean | ridge_ref + tree on 15 | 0.01841 | 0.00427 |
+| lgbm_wide | ridge_ref + tree on 67–69 | 0.01539 | 0.00091 |
+
+**5 s.**
+- **Passes against `ridge_ref`:** `spline_lean1` (5 of 5 folds, interval [0.0099, 0.0203]), `spline_lean2` (4/5) and
+  `spline_ridge` (5/5).
+- **The bigger spline adds nothing:** `spline_ridge` beats neither lean spline.
+- **Selected by the rule:** `spline_lean1`, the fewest coefficients. One bend on four inputs gives all of the
+  47-coefficient spline's gain.
+- **Neither tree passes.** `lgbm_lean` stopped after 2–49 rounds and adds almost nothing (2 of 5 folds). Its pooled
+  lead over `lgbm_wide` comes from fold 5, where the wide tree lost heavily; in folds 1–4 the two are level. Dropping
+  the extra columns stops the damage but adds no signal.
+
+**30 s.** Nothing passes, so `ridge_basic` stays.
+
+### 2026-12-06: final experiment amended before the holdout is read (my decision)
+
+_I decided this on 6 Dec, when asked whether to evaluate the 4 Dec freeze (`2893918`) as committed or to adopt the
+5 Dec findings first. The AI agent wrote out the details. This entry was written before any code change or rerun it
+describes. The holdout is still unread: no receipt exists._
+
+**What changes.**
+1. **Late-delivery rule, for every model and the holdout.** The rows of the 5 Dec tests become the rows of the final
+   experiment. A grid second is *late* for a stream if a message of that stream received in (T − 1 s, T] arrived more
+   than 1 s after its exchange time. The streams are spot aggTrade (standing in for spot bookTicker, which has no
+   exchange time), perp aggTrade and perp bookTicker. A row is eligible only if no stream is late anywhere in the
+   300 s lookback and spot is not late anywhere in [t, t + h]. This is on top of the 4 Dec rule. It lives in
+   `research/lateness.py` and is applied in `research/build_features.py` and `research/baseline.py`, so the
+   regenerated baseline evidence uses the same rows. The derived sample cannot apply it, because it has no raw
+   exchange timestamps.
+2. **`spline_lean1` becomes a candidate,** defined exactly as in the 5 Dec lean test: the `ridge_ref` inputs plus
+   sign(x)·max(|x| − k, 0) for `qi_spot`, `qi_perp`, `ofi_spot_5s` and `basis_dev`, where k is the 80% quantile of |x|.
+   Knots come from the inner-fit rows while the penalty is tuned, then from all training rows for the refit. That
+   gives 15 coefficients.
+
+**Unchanged.** The selection rule is unchanged. Candidates are taken simplest first: `ridge_basic` < `ridge_ref` <
+`spline_lean1` < `ridge_full` < `res_lgbm`. Each step switches only on the entry-1 test: gain > 0 in at least 4 of 5
+folds and the gap-aware 95% interval above zero. Also unchanged: the H1 test (`ridge_full` and `res_lgbm` against
+`ridge_basic`), the folds, the penalty grid, the holdout boundary and the single-use evaluator. `spline_ridge`, the
+lean and wide trees, and `spline_state` are not candidates.
+
+**Why.** The late rows are a data fault, not a market feature. About 0.35% of rows at 5 s and 0.5% at 30 s are
+built from quotes that were seconds old, and a model that learns the "reconnect jump" learns an artefact. Leaving
+them in the holdout would score the frozen models partly on that artefact. `spline_lean1` is the smallest model that
+passed the entry-1 test against `ridge_ref` on development data. One bend on four inputs gave all of the
+47-coefficient spline's gain.
+
+**Cost to the evidence, stated in advance.** This is a further model search on the same five folds. `spline_lean1`
+was found after fold 5 had been seen and after five other variants were tried on 5 Dec. Its development pass is
+therefore optimistic, and its intervals are not corrected for the number of models tried. Only the holdout tests it
+independently. The 4 Dec freeze is superseded and stays in the history (`2893918`), so the change is visible.
+`scripts/final_dev.sh` is rerun in full, and `python -m research.final select --replace` writes the new
+specification. The holdout is evaluated once after that commit.

@@ -13,7 +13,7 @@ from research import final as FN
 from research.build_features import BASIC_PREFIX
 
 T0 = 1_796_000_000
-RIDGES = ["ridge_basic", "ridge_ref", "ridge_full"]
+RIDGES = ["ridge_basic", "ridge_ref", "spline_lean1", "ridge_full"]
 
 
 def synthetic_frame(n=12_000, seed=0):
@@ -76,11 +76,16 @@ def test_selection_rule_moves_only_on_an_entry_one_improvement():
     def frame(yhat):
         return pd.DataFrame({"t": t, "fold": fold, "y": y, "yhat": yhat})
 
-    P = {"ridge_basic": frame(0.2 * y), "ridge_ref": frame(0.4 * y), "ridge_full": frame(0.4 * y + 0.3),
-         "res_lgbm": frame(0.4 * y + 1e-6 * rng.normal(size=n))}
+    # exact ties with ridge_ref cannot pass: their gain is zero in every fold
+    P = {"ridge_basic": frame(0.2 * y), "ridge_ref": frame(0.4 * y), "spline_lean1": frame(0.4 * y),
+         "ridge_full": frame(0.4 * y + 0.3), "res_lgbm": frame(0.4 * y)}
+    assert FN.CANDIDATES == ["ridge_basic", "ridge_ref", "spline_lean1", "ridge_full", "res_lgbm"]
     chosen, steps = FN.select_models(P)
     assert chosen == "ridge_ref"
-    assert [s["vs"] for s in steps] == ["ridge_basic", "ridge_ref", "ridge_ref"]
+    assert [s["vs"] for s in steps] == ["ridge_basic", "ridge_ref", "ridge_ref", "ridge_ref"]
+    P["spline_lean1"] = frame(0.45 * y)
+    chosen, steps = FN.select_models(P)
+    assert chosen == "spline_lean1" and [s["vs"] for s in steps][-2:] == ["spline_lean1", "spline_lean1"]
     P["res_lgbm"] = frame(0.5 * y)
     assert FN.select_models(P)[0] == "res_lgbm"
 

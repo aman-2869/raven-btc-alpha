@@ -11,6 +11,9 @@ Models:
 * ``ridge_ref``: the reference ridge from 2 Dec: the 10 basic features plus ``REF_EXTRA`` (Bybit perp
   queue imbalance). Added after the H1 attribution found it on the test folds (DECISIONS.md), so its
   development score is optimistic; the holdout is its real test.
+* ``spline_lean1``: ``ridge_ref`` plus one odd bend, sign(x) * max(|x| - k, 0), on each of ``BENT``, with
+  k the ``KNOT_Q`` quantile of |x| in the fitting rows (15 coefficients; DECISIONS.md, 5 and 6 Dec). Found
+  after fold 5 was seen, so its development score is optimistic; the holdout is its real test.
 * ``ridge_full``: M1 enhanced, ridge on the full approved set after in-fold screening.
 * ``lgbm``, ``xgb``, ``cat``: M2–M4, on the same screened set as ``ridge_full``.
 
@@ -46,10 +49,12 @@ from research.validation import inner_split, walk_forward
 
 ALPHAS = (0.0, 1e-3, 1e-2, 1e-1, 1.0, 10.0)
 N_BLOCKS = 6
-MODELS = ["zero", "ridge_basic", "ridge_ref", "ridge_full", "lgbm", "xgb", "cat"]
+MODELS = ["zero", "ridge_basic", "ridge_ref", "spline_lean1", "ridge_full", "lgbm", "xgb", "cat"]
 # Stage 4, research/residual.py, reported here when present: res_* on basic ridge, resref_* on ridge_ref
 RESIDUAL = ["res_lgbm", "res_xgb", "res_cat", "resref_lgbm", "resref_xgb", "resref_cat"]
 REF_EXTRA = ["qi_bybit_perp"]
+BENT = ["qi_spot", "qi_perp", "ofi_spot_5s", "basis_dev"]  # spline_lean1's bent inputs
+KNOT_Q = 0.8
 ANCHOR = {"res_": "ridge_basic", "resref_": "ridge_ref"}
 OOF = DERIVED / "oof"
 REPORT = DERIVED.parents[1] / "reports" / "stage3_tabular"  # also holds Stage 4 once res_* exist
@@ -87,6 +92,20 @@ def arrays(df: pd.DataFrame, h: int):
 def ref_matrix(Xbasic: np.ndarray, Xfull: pd.DataFrame) -> np.ndarray:
     """Inputs of the reference ridge: the 10 basic features, then REF_EXTRA."""
     return np.column_stack([Xbasic, Xfull[REF_EXTRA].to_numpy(float)])
+
+
+def bends(X_fit: np.ndarray, X: np.ndarray) -> np.ndarray:
+    """spline_lean1 inputs: X (the ridge_ref matrix), then sign(x) * max(|x| - k, 0) for each BENT column.
+
+    k is the KNOT_Q quantile of |x| in ``X_fit`` only, so knots never see the rows being predicted. The
+    bends are odd functions: mirrored inputs give mirrored outputs.
+    """
+    cols = [X]
+    for c in BENT:
+        j = F.FEATURES.index(c)
+        k = np.quantile(np.abs(X_fit[:, j]), KNOT_Q)
+        cols.append((np.sign(X[:, j]) * np.maximum(np.abs(X[:, j]) - k, 0))[:, None])
+    return np.column_stack(cols)
 
 
 def split_res(m: str) -> tuple[str, str] | None:
@@ -158,6 +177,14 @@ def fit_fold(model: str, h: int, t, y, Xfull: pd.DataFrame, Xbasic, tr, te) -> t
         Xr = ref_matrix(Xbasic, Xfull)
         pred, m = fit_ridge(Xr[tr], y[tr], t[tr], h, Xr[te])
         meta.update(m, features=F.FEATURES + REF_EXTRA)
+    elif model == "spline_lean1":
+        Xr = ref_matrix(Xbasic, Xfull)
+        Xt = Xr[tr]
+        fit, val = inner_split(t[tr], h)
+        inner = (bends(Xt[fit], Xt[fit]), bends(Xt[fit], Xt[val]))  # tuning: knots from inner-fit rows
+        pred, m = fit_ridge(bends(Xt, Xt), y[tr], t[tr], h, bends(Xt, Xr[te]), inner=inner)
+        knots = {c: float(np.quantile(np.abs(Xt[:, F.FEATURES.index(c)]), KNOT_Q)) for c in BENT}
+        meta.update(m, features=F.FEATURES + REF_EXTRA + [f"bend_{c}" for c in BENT], knots=knots)
     else:
         cols = list(Xfull.columns)
         fit, val = inner_split(t[tr], h)

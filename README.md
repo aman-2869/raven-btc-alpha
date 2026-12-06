@@ -56,9 +56,12 @@ restored by the operator when capture is finished; this audit changed no OS sett
 
 ## Final experiment
 
-The final comparison and the single holdout evaluation are fixed in DECISIONS.md (4 December). In outline:
+The final comparison and the single holdout evaluation are fixed in DECISIONS.md (4 December, amended on
+6 December before the holdout was read). In outline:
 - Inputs are best bid/ask only; the reconstructed 10-level books are left out.
-- There are four candidates: the baseline, the reference ridge, an enhanced ridge and a residual LightGBM.
+- Rows built from messages delivered more than 1 s late are excluded (`research/lateness.py`).
+- There are five candidates: the baseline, the reference ridge, `spline_lean1`, an enhanced ridge and a residual
+  LightGBM. The frozen selection is `spline_lean1` at 5 s and `ridge_basic` at 30 s.
 - The H1 test and the selection rule are written down before the run.
 
 ```bash
@@ -190,7 +193,9 @@ From about 05:00 UTC on 3 December the market was far more active:
 - the standard deviation of 5 s returns rose from about 2 bp to 6–8 bp;
 - BTC fell from about 59,300 to 52,500 USDT, on spot and perp together;
 - the median spread stayed at one tick, but the widest 1% of spreads grew several-fold;
-- feed latency was normal and no sampled quote was crossed, so this is a real market move, not a data error.
+- Bybit's feeds show the same move, so the episode is real. However, the spot feed was delivered up to 21 s late for
+  39 s at 20:10–20:11 UTC that day, which creates false price jumps. The eligibility rule does not catch late
+  delivery (DECISIONS.md, 5 Dec).
 
 That period is the new fold 5. In it:
 - the baseline's R² is 0.0086 at 5 s and 0.0041 at 30 s, against 0.03–0.07 and 0.009–0.017 in folds 1–4;
@@ -245,6 +250,7 @@ Status on 4 December:
 - **Done:** the step 3 run (`scripts/final_dev.sh`, 4 Dec 17:37–18:09 UTC). The frozen choice is in
   `docs/evidence/final_spec.json`: `ridge_ref` at 5 s and `ridge_basic` at 30 s. H1 is falsified at both horizons
   by entry 1's rule.
+- **6 Dec:** protocol amended and re-frozen (`spline_lean1` at 5 s, `ridge_basic` at 30 s; DECISIONS.md).
 - **Next:** step 4, the single holdout evaluation (`python -m research.final evaluate`).
 
 2. **Resolve input validity and settle one comparison.** Prefer a test of H1 using

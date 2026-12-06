@@ -326,9 +326,13 @@ window. The Bybit book can lag a real change by up to 10 ms before it is even se
 Measured on the 120 s live smoke test, 2026-11-30 11:18–11:20 UTC: 67,999 rows in 1.24 MB of zstd Parquet.
 BBO took about 17.5 B/row and trades about 40 B/row, a rate of about **0.9 GB/day** for the four streams. That is
 about 2.7 GB for 72 h and about 6.3 GB for a week, against 635 GB free. Message rates swing with market activity
-(perp BBO ran at 320–640 msg/s), so I will re-measure from `health.jsonl` after several hours. Flushing every 30 s
-gives about 16 files per 2 minutes, or about 11.5k files/day. Offline compaction is possible later if reading
-them gets slow.
+(perp BBO ran at 320–640 msg/s), so I re-measured once the capture had run for a while.
+
+**Measured over the whole capture (101.7 h, 30 Nov to 4 Dec):** the four required streams took 8.6 GB, or
+**2.03 GB/day**, more than twice the smoke-test estimate. The 3 Dec sell-off alone raised message rates 3–5×.
+The optional 10-level books took about 4.9 GB and Bybit about 1.7 GB. The total, about 15 GB for the week, was
+never close to the disk limit. Flushing every 30 s produced about 12–16k part files per stream. Reading them is
+slower than reading compacted files would be, but it never became a problem.
 
 ## Known limitations
 
@@ -337,7 +341,12 @@ them gets slow.
 * `ts_local` is application receive time, not kernel or NIC time, so event-loop stalls inflate it.
 * Gaps at reconnect seams are measured, not filled: there is no overlapping handover.
 * There is no protection against the laptop sleeping beyond the `caffeinate` instructions above. A sleep shows up
-  in the logs as a `wall_clock_jump` and as gaps on every stream.
+  in the logs as a `wall_clock_jump` and as gaps on every stream. `caffeinate -i` does not stop lid-close sleep:
+  42 minutes were lost that way on 30 Nov. On a laptop, use `sudo pmset -a disablesleep 1` on mains power, and undo
+  it afterwards.
+* Freshness means "a message arrived recently", not "the stream is current". A stream can keep delivering while
+  running seconds behind the exchange (12 episodes in the development data, up to 34 s). The collector records both
+  timestamps, so this is detectable, but it is flagged downstream (`research/lateness.py`), not live.
 * Depth books are rebuilt from 100 ms diff batches, so they lag bookTicker by up to about 100 ms. Use `ts_available`.
 * `depthDiff` stores prices and sizes as float64 lists. Binance's decimal strings have fewer than 16 significant
   digits, so `Decimal(repr(x))` recovers them exactly for replay.

@@ -11,6 +11,10 @@ baseline features, exact 5 s and 30 s labels, purged expanding validation,
 training-only preprocessing and metrics. It writes no model outputs. Sample
 scores are smoke-test diagnostics, not headline experiment results.
 
+The sample omits one eligibility rule of the full experiment: removing seconds built from messages
+delivered more than 1 s late (`research/lateness.py`). That rule needs the raw exchange timestamps,
+which a derived grid does not carry.
+
 The Parquet metadata records the research source fingerprint, package versions,
 source window and derivation. The executable sample refuses artifacts generated
 by different research code. Regenerate it after a code change from the same

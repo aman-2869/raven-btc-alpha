@@ -4,11 +4,12 @@
     python -m research.final rehearse    # the same evaluation path on development data only
     python -m research.final evaluate    # the single holdout evaluation; refuses to run twice
 
-Protocol (DECISIONS.md, 4 Dec):
+Protocol (DECISIONS.md, 4 Dec, amended 6 Dec):
 
 * Candidates, simplest first: ``ridge_basic`` (the brief's baseline), ``ridge_ref`` (+ Bybit perp queue
-  imbalance), ``ridge_full`` (enhanced ridge on the best bid/ask build, no 10-level book) and ``res_lgbm``
-  (basic ridge + LightGBM on its errors, same features). Per horizon the selected model starts as
+  imbalance), ``spline_lean1`` (``ridge_ref`` + one odd bend on four inputs; added 6 Dec), ``ridge_full``
+  (enhanced ridge on the best bid/ask build, no 10-level book) and ``res_lgbm`` (basic ridge + LightGBM on
+  its errors, same features). Rows: the four required streams fresh and on time (research/lateness.py). Per horizon the selected model starts as
   ``ridge_basic`` and moves to a later candidate only if that candidate improves on the current choice
   under the entry-1 rule: gain > 0 in at least 4 of the 5 development folds and the gap-aware 5-minute
   block-bootstrap 95% interval above zero.
@@ -51,7 +52,7 @@ from research import tabular as T
 from research.validation import blocks
 
 US = 1_000_000
-CANDIDATES = ["ridge_basic", "ridge_ref", "ridge_full", "res_lgbm"]
+CANDIDATES = ["ridge_basic", "ridge_ref", "spline_lean1", "ridge_full", "res_lgbm"]
 BASELINE = "ridge_basic"
 HORIZONS = (5, 30)
 SEGMENTS = 4
@@ -66,7 +67,7 @@ ATTRIBUTION = A.ROOT / "reports" / "h1_attribution_h{h}.json"
 RULE = ("Per horizon, start from ridge_basic. For each later candidate in the order " + " < ".join(CANDIDATES)
         + ", switch to it if it improves on the current choice: paired squared-error gain > 0 in at least 4 of "
         "the 5 development folds and the gap-aware 5-minute block-bootstrap 95% interval above zero.")
-COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600"]  # categorical slots 1-4 (validated palette)
+COLORS = ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]  # categorical slots 1-5, fixed order, validated
 
 
 # ---------------------------------------------------------------------------------------------
@@ -421,7 +422,7 @@ def charts(preds: pd.DataFrame, out: Path, selected: dict) -> None:
             contrib = np.cumsum(y ** 2 - (y - d[m].to_numpy()) ** 2) / np.sum(y ** 2)
             c = np.where(gap, np.nan, contrib)
             label = f"{m} (selected)" if selected.get(int(h)) == m else m
-            ax.plot(hours, c, lw=2 if m in (BASELINE, selected.get(int(h))) else 1.2, color=COLORS[i % 4],
+            ax.plot(hours, c, lw=2 if m in (BASELINE, selected.get(int(h))) else 1.2, color=COLORS[i],
                     label=label)
         ax.axhline(0, color="#9c9c9c", lw=0.8)
         ax.set_xlabel("hours since the start of the test period")

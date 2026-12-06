@@ -23,6 +23,7 @@ from research import evaluate as E
 from research import features as F
 from research import grid as G
 from research import labels as L
+from research import lateness as LT
 from research import artifacts as A
 from research.models import Ridge
 from research.validation import walk_forward
@@ -31,9 +32,12 @@ from research.tabular import ALPHAS, N_BLOCKS, choose_alpha
 ROOT = D.ROOT
 
 
-def run_horizon(grid: pd.DataFrame, feats: pd.DataFrame, h: int) -> dict:
+def run_horizon(grid: pd.DataFrame, feats: pd.DataFrame, h: int, on_time: np.ndarray | None = None) -> dict:
+    """``on_time``: the late-delivery rule (research.lateness); None only where raw timestamps are absent."""
     y_all = L.labels(grid, h)
     ok = L.usable(grid, h, F.LOOKBACK).to_numpy() & y_all.notna().to_numpy() & feats.notna().all(axis=1).to_numpy()
+    if on_time is not None:
+        ok &= np.asarray(on_time, dtype=bool)
     t = grid.index.to_numpy()[ok]
     X = feats.to_numpy()[ok]
     y = y_all.to_numpy()[ok]
@@ -83,14 +87,17 @@ def report(meta: dict, results: list[dict]) -> str:
            f"(no message for more than {G.STALE_S:g} s): {meta['invalid_seconds']:,} "
            f"({meta['invalid_share']:.1%}).",
            "* Stale seconds by stream: " + ", ".join(f"{k} {v:,}" for k, v in meta["stale_by_stream"].items()) + ".",
-           f"* A row is used only if all four streams are fresh from t - {F.LOOKBACK} s to t + h.", ""]
+           "* Late seconds by stream (a message received more than 1 s after its exchange time): "
+           + ", ".join(f"{k} {v:,}" for k, v in meta.get("late_seconds_by_stream", {}).items()) + ".",
+           f"* A row is used only if all four streams are fresh and none is late from t - {F.LOOKBACK} s to t, "
+           "and the spot quote is fresh and on time from t to t + h (the label window).", ""]
     for r in results:
         h = r["h"]
         po = r["pooled_oos"]
         th = E.HEADLINE_THETA[h]
         out += [f"## h = {h} s", "",
                 f"Labels defined on {r['label_defined']:,} of {r['rows_on_grid']:,} grid seconds; "
-                f"usable rows after the gap rule: {r['usable']:,} (dropped {r['rows_on_grid'] - r['usable']:,}). "
+                f"usable rows after the gap and late-delivery rules: {r['usable']:,} (dropped {r['rows_on_grid'] - r['usable']:,}). "
                 f"Label std {r['label_std_bp']:.3f} bp; exactly zero {r['label_zero_share']:.1%}.", "",
                 f"**Pooled out-of-sample (folds 1–{N_BLOCKS - 1}, {po['n']:,} rows):** "
                 f"R²_zero {_f(po['r2_zero'], 5)}, IC {_f(po['ic'])}, rank IC {_f(po['rank_ic'])}, "
@@ -139,15 +146,17 @@ def main(argv=None) -> None:
     print(f"grid: {len(grid):,} seconds in {time.time() - t0:.0f} s", flush=True)
     feats = F.build(grid)
     stale = {n: int(grid[f"{n}_stale"].sum()) for n in ("spot", "spot_trade", "perp", "perp_trade")}
+    late = LT.late_seconds(grid.index.to_numpy(), args.start, args.end)
     tt = G.time_index(grid)
     meta = {"research_code": A.source_signature(), "generated": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%d %H:%M UTC"),
             "start": str(tt[0]), "end": str(tt[-1]), "grid_seconds": int(len(grid)),
             "invalid_seconds": int((~grid["valid"]).sum()), "invalid_share": float((~grid["valid"]).mean()),
-            "stale_by_stream": stale, "holdout_start_bound": str(D.holdout_start()),
+            "stale_by_stream": stale, "late_seconds_by_stream": {k: int(v.sum()) for k, v in late.items()},
+            "holdout_start_bound": str(D.holdout_start()),
             "features": F.FEATURES, "alphas": list(ALPHAS), "n_blocks": N_BLOCKS}
     results = []
     for h in L.HORIZONS:
-        results.append(run_horizon(grid, feats, h))
+        results.append(run_horizon(grid, feats, h, LT.on_time(late, h, F.LOOKBACK)))
         print(f"h={h}: pooled OOS {results[-1]['pooled_oos']}", flush=True)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

@@ -109,7 +109,9 @@ requires only spot BBO freshness through the target horizon. Future optional-fee
 outages cannot remove forecasts that were valid when issued. Extended comparisons
 use the same eligible timestamps, targets and folds for every compared model.
 Missing broad-feature values are handled by training-only preprocessing; baseline
-features and target values must be finite.
+features and target values must be finite. Since 6 Dec, rows are also removed when a
+required stream delivered a message more than 1 s after its exchange time anywhere in
+the 300 s lookback, or the spot proxy did so in the label window (research/lateness.py).
 
 ## 6. Learned preprocessing and screening
 
@@ -123,10 +125,13 @@ at its training 0.1%/99.9% quantiles, standardises and fits without an intercept
 
 ## 7. Implemented model search
 
-The following grids describe available code, not a requirement to fit every
-library. The completion plan prioritises a smaller comparison around the stated
-question. The reference ridge with Bybit perp QI and the redundancy study remain
-exploratory after earlier development-data inspection.
+The final experiment (DECISIONS.md, 4 Dec, amended 6 Dec) compares five candidates:
+`ridge_basic`, `ridge_ref` (+ Bybit perp QI), `spline_lean1` (`ridge_ref` plus
+sign(x)*max(abs(x) - k, 0) on qi_spot, qi_perp, ofi_spot_5s and basis_dev, with k the
+80% quantile of abs(x) in the fitting rows), `ridge_full` and `res_lgbm`. The grids
+below describe available code, not a requirement to fit every library. The reference
+ridge, the spline and the redundancy study were found on development folds and are
+exploratory evidence until the holdout.
 
 Ridge penalties per observation: `0, 0.001, 0.01, 0.1, 1, 10`.
 
@@ -141,5 +146,5 @@ prediction explicitly uses the selected stopping round. Residual boosting uses
 chronological cross-fitted ridge targets; gamma comes from {0, .25, .5, .75, 1}
 on an independent inner-validation anchor. Warm-up rows have no residual targets.
 
-No optional extension is a headline finding until it has been rerun under the
-corrected protocol and its scope and limitations are stated in the final narrative.
+Only the five final candidates were rerun under the corrected protocol; the other
+library and residual variants are available code, not reported results.

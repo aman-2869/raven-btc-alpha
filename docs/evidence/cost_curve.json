@@ -1,0 +1,257 @@
+{
+ "rule": "* Model: the frozen selection per horizon (docs/evidence/final_spec.json); the baseline is reported alongside.\n* Trade: at a scored second t, if flat and |forecast| > k, take a one-unit position sign(forecast) at the spot\n  mid and close it h seconds later at the mid. Positions never overlap: the next entry is at t + h or later.\n  The gross return of a trade is sign(forecast) * y(t), in bp.\n* Thresholds k: quantiles of |forecast| on the development out-of-fold predictions (all signals, top 20%,\n  top 5%, top 1%). The same absolute k is applied to the holdout, so no holdout information sets the rule.\n* Net per trade = gross - c, for a round-trip cost c from 0 to 5 bp. c stands for everything a trade pays:\n  the spread crossed (one spot tick is about 0.002 bp at these prices), fees, slippage and adverse selection.\n  The break-even cost is the mean gross return per trade. Its 95% interval treats the non-overlapping trades\n  as independent, which is optimistic when volatility clusters.",
+ "spec_code": "c20471deab128ac94d9d84218aa23b37863019aeaf53871a19c33c620c76b9d2",
+ "holdout_included": false,
+ "results": {
+  "5": {
+   "selected": "spline_lean1",
+   "models": {
+    "spline_lean1": {
+     "development": {
+      "all signals": {
+       "k_bp": 0.0,
+       "trades": 46371,
+       "trades_per_scored_day": 17282.236169524425,
+       "break_even_bp": 0.3933139488858256,
+       "ci95": [
+        0.35943299525062716,
+        0.42719490252102404
+       ],
+       "hit_rate_when_moved": 0.642141105965677,
+       "share_flat": 0.20834142028422942,
+       "net_bp_per_day_at_c": {
+        "0.0": 6797.344553413097,
+        "0.5": -1843.7735313491164,
+        "1.0": -10484.891616111328,
+        "2.0": -27767.127785635752,
+        "5.0": -79613.83629420902
+       }
+      },
+      "top 20%": {
+       "k_bp": 0.6273130470541028,
+       "trades": 21543,
+       "trades_per_scored_day": 8028.966677450663,
+       "break_even_bp": 0.9578950809263228,
+       "ci95": [
+        0.8976768277498718,
+        1.018113334102774
+       ],
+       "hit_rate_when_moved": 0.7164914751295076,
+       "share_flat": 0.07705519194169796,
+       "net_bp_per_day_at_c": {
+        "0.0": 7690.907685251352,
+        "0.5": 3676.4243465260206,
+        "1.0": -338.05899219931104,
+        "2.0": -8367.025669649975,
+        "5.0": -32453.925702001958
+       }
+      },
+      "top 5%": {
+       "k_bp": 0.9825481876678016,
+       "trades": 7979,
+       "trades_per_scored_day": 2973.7327725655127,
+       "break_even_bp": 1.1699138679479166,
+       "ci95": [
+        1.0449793803166045,
+        1.2948483555792287
+       ],
+       "hit_rate_when_moved": 0.6883535171347591,
+       "share_flat": 0.027196390525128455,
+       "net_bp_per_day_at_c": {
+        "0.0": 3479.0112101956015,
+        "0.5": 1992.1448239128447,
+        "1.0": 505.2784376300885,
+        "2.0": -2468.4543349354244,
+        "5.0": -11389.652652631963
+       }
+      },
+      "top 1%": {
+       "k_bp": 1.2440680353005658,
+       "trades": 1873,
+       "trades_per_scored_day": 698.0575865415723,
+       "break_even_bp": 1.65921843513184,
+       "ci95": [
+        1.3172231000537948,
+        2.001213770209885
+       ],
+       "hit_rate_when_moved": 0.639935414424112,
+       "share_flat": 0.008008542445274935,
+       "net_bp_per_day_at_c": {
+        "0.0": 1158.2300163734164,
+        "0.5": 809.2012231026304,
+        "1.0": 460.1724298318442,
+        "2.0": -237.88515670972805,
+        "5.0": -2332.0579163344446
+       }
+      }
+     }
+    },
+    "ridge_basic": {
+     "development": {
+      "all signals": {
+       "k_bp": 0.0,
+       "trades": 46371,
+       "trades_per_scored_day": 17282.236169524425,
+       "break_even_bp": 0.38516398347310155,
+       "ci95": [
+        0.3512752737666473,
+        0.4190526931795558
+       ],
+       "hit_rate_when_moved": 0.6388722418959412,
+       "share_flat": 0.20834142028422942,
+       "net_bp_per_day_at_c": {
+        "0.0": 6656.494926376943,
+        "0.5": -1984.623158385269,
+        "1.0": -10625.741243147482,
+        "2.0": -27907.977412671906,
+        "5.0": -79754.68592124518
+       }
+      },
+      "top 20%": {
+       "k_bp": 0.6006255377047788,
+       "trades": 20364,
+       "trades_per_scored_day": 7589.559365901003,
+       "break_even_bp": 0.9249269977638419,
+       "ci95": [
+        0.8619813599261787,
+        0.9878726356015051
+       ],
+       "hit_rate_when_moved": 0.7079478439647243,
+       "share_flat": 0.09236888626988804,
+       "net_bp_per_day_at_c": {
+        "0.0": 7019.788358653262,
+        "0.5": 3225.0086757027607,
+        "1.0": -569.7710072477406,
+        "2.0": -8159.330373148743,
+        "5.0": -30928.00847085175
+       }
+      },
+      "top 5%": {
+       "k_bp": 0.7996774301090369,
+       "trades": 7307,
+       "trades_per_scored_day": 2723.2817858298286,
+       "break_even_bp": 1.149071945610868,
+       "ci95": [
+        1.0119968207981112,
+        1.2861470704236249
+       ],
+       "hit_rate_when_moved": 0.6694519189916442,
+       "share_flat": 0.03366634733816887,
+       "net_bp_per_day_at_c": {
+        "0.0": 3129.24670009012,
+        "0.5": 1767.6058071752059,
+        "1.0": 405.96491426029166,
+        "2.0": -2317.316871569537,
+        "5.0": -10487.162229059022
+       }
+      },
+      "top 1%": {
+       "k_bp": 1.0079850485790696,
+       "trades": 1644,
+       "trades_per_scored_day": 612.7104496926561,
+       "break_even_bp": 1.4073535972129059,
+       "ci95": [
+        0.9896606985275671,
+        1.8250464958982446
+       ],
+       "hit_rate_when_moved": 0.6069682151589242,
+       "share_flat": 0.0048661800486617945,
+       "net_bp_per_day_at_c": {
+        "0.0": 862.3002554248967,
+        "0.5": 555.9450305785688,
+        "1.0": 249.58980573224065,
+        "2.0": -363.1206439604154,
+        "5.0": -2201.2519930383837
+       }
+      }
+     }
+    }
+   }
+  },
+  "30": {
+   "selected": "ridge_basic",
+   "models": {
+    "ridge_basic": {
+     "development": {
+      "all signals": {
+       "k_bp": 0.0,
+       "trades": 7726,
+       "trades_per_scored_day": 2883.74496174599,
+       "break_even_bp": 0.5235214788209022,
+       "ci95": [
+        0.31898078437644006,
+        0.7280621732653643
+       ],
+       "hit_rate_when_moved": 0.5487964416535845,
+       "share_flat": 0.010613512813875237,
+       "net_bp_per_day_at_c": {
+        "0.0": 1509.7024269155868,
+        "0.5": 67.82994604259163,
+        "1.0": -1374.0425348304034,
+        "2.0": -4257.787496576393,
+        "5.0": -12909.022381814364
+       }
+      },
+      "top 20%": {
+       "k_bp": 0.7389869119965846,
+       "trades": 4970,
+       "trades_per_scored_day": 1855.062446269424,
+       "break_even_bp": 1.2255259307157977,
+       "ci95": [
+        0.9295613550718652,
+        1.5214905063597302
+       ],
+       "hit_rate_when_moved": 0.5890078803798747,
+       "share_flat": 0.004225352112676051,
+       "net_bp_per_day_at_c": {
+        "0.0": 2273.4271310002605,
+        "0.5": 1345.8959078655485,
+        "1.0": 418.36468473083636,
+        "2.0": -1436.6977615385877,
+        "5.0": -7001.88510034686
+       }
+      },
+      "top 5%": {
+       "k_bp": 1.1817657043807754,
+       "trades": 2143,
+       "trades_per_scored_day": 799.8790387032949,
+       "break_even_bp": 1.5240834411839193,
+       "ci95": [
+        0.8949785766663805,
+        2.153188305701458
+       ],
+       "hit_rate_when_moved": 0.5752336448598131,
+       "share_flat": 0.0013999066728884735,
+       "net_bp_per_day_at_c": {
+        "0.0": 1219.082397837803,
+        "0.5": 819.1428784861556,
+        "1.0": 419.20335913450816,
+        "2.0": -380.6756795687868,
+        "5.0": -2780.3127956786716
+       }
+      },
+      "top 1%": {
+       "k_bp": 1.8489672843265326,
+       "trades": 591,
+       "trades_per_scored_day": 220.59193274551905,
+       "break_even_bp": 1.7832159940213665,
+       "ci95": [
+        0.06906451842082362,
+        3.4973674696219095
+       ],
+       "hit_rate_when_moved": 0.5525423728813559,
+       "share_flat": 0.0016920473773265332,
+       "net_bp_per_day_at_c": {
+        "0.0": 393.3630626238952,
+        "0.5": 283.0670962511357,
+        "1.0": 172.77112987837614,
+        "2.0": -47.82080286714291,
+        "5.0": -709.5966011037
+       }
+      }
+     }
+    }
+   }
+  }
+ }
+}
