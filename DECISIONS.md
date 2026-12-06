@@ -904,3 +904,39 @@ therefore optimistic, and its intervals are not corrected for the number of mode
 independently. The 4 Dec freeze is superseded and stays in the history (`2893918`), so the change is visible.
 `scripts/final_dev.sh` is rerun in full, and `python -m research.final select --replace` writes the new
 specification. The holdout is evaluated once after that commit.
+
+### 2026-12-06: holdout result (evaluated once; nothing retuned afterwards)
+
+`python -m research.final evaluate` ran once, 18:48–19:01 UTC, on the specification committed in `10da393`. Its
+receipt (`docs/evidence/holdout_receipt.json`) shows one completed attempt. Full tables are in
+`docs/evidence/final_holdout.md`.
+
+| R² against zero | 5 s (69,058 rows) | 30 s (68,908 rows) |
+|---|---:|---:|
+| ridge_basic (baseline) | 0.01394 | **0.00415** (selected) |
+| ridge_ref | 0.01417 | 0.00424 |
+| spline_lean1 | **0.01399** (selected) | 0.00394 |
+| ridge_full | 0.01440 | 0.00383 |
+| res_lgbm | 0.01331 | 0.00516 |
+
+* **The baseline signal survives.** At 5 s: R² 0.0139, positive in all 4 holdout segments, IC 0.118, 56.3% of moves
+  over 1 bp correctly signed. At 30 s: R² 0.0042, positive in 3 of 4 segments, IC 0.065, 52.5% of moves over 3 bp
+  correctly signed. The holdout is as volatile as development fold 5 (zero-forecast RMSE 5.07 bp at 5 s, against
+  3.77 bp over development). The baseline's 5 s R² sits between fold 5 (0.0075) and the calmer folds 1–4
+  (0.03–0.07).
+* **"The selected model beats the baseline" is not shown at either horizon.** At 5 s, `spline_lean1` gains
+  +0.00005 R² (+0.0011 on development). Its interval [−0.017, +0.020] bp² includes zero, and it is ahead in 2 of 4
+  segments. Its development gain was selection, as the 6 Dec entry warned it might be. No other candidate's
+  interval excludes zero either: `ridge_ref` +0.0002 (3/4 segments), `ridge_full` +0.0005 (3/4), `res_lgbm` −0.0006
+  at 5 s and +0.0010 at 30 s (3/4).
+* **H1:** falsified on development data at both horizons. The holdout agrees: neither `ridge_full` nor `res_lgbm` is
+  distinguishable from the baseline. **H2:** untested.
+* **Economics** (`scripts/cost_curve.py`, thresholds fixed on development forecasts): at the mid, the 5 s forecast
+  earns 0.50 bp per trade traded every 5 s and 1.17 bp for the most confident 5% of signals. The 30 s forecast earns
+  1.16 bp for its top 5%. At 5 s, development gave the same figures to within 0.15 bp, except the top 1% (1.66 bp
+  on development). At 30 s, the holdout figures are 0.2–0.4 bp lower. None of this survives a retail taker's
+  ~10 bp round trip.
+
+Conclusion: a small, linear, stable microstructure signal at 5 s, and a weaker one at 30 s. None of the extensions
+I tried adds to it out of sample. I report the frozen selection (`spline_lean1` at 5 s) as specified. Its holdout
+score equals the baseline's, so in practice the baseline is the model.

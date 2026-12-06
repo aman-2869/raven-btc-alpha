@@ -211,3 +211,7 @@ One test it wrote passed or failed depending on the random draw. It used tiny ra
 improvement". It caught this when the test failed after the candidate list changed, and replaced the noise with
 exact ties. It also corrected two claims about the collector in its README draft after checking them against
 the code.
+
+After the single holdout run, the agent drafted the holdout entry in DECISIONS.md, the notebook's conclusion (§9) and
+the README's findings from the evidence files. The holdout numbers in them are copied from
+`docs/evidence/final_holdout.md`; nothing was refitted after the evaluation.

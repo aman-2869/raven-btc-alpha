@@ -1,0 +1,14 @@
+{
+ "status": "completed",
+ "attempts": [
+  {
+   "started_utc": "2026-12-06T18:48:14.710211+00:00",
+   "spec_sha256": "6e5217b9b81d4276598268246b116cc24070620b2b02ba7adb1f36e78916a829",
+   "code": "c20471deab128ac94d9d84218aa23b37863019aeaf53871a19c33c620c76b9d2",
+   "retry_reason": null,
+   "status": "completed",
+   "finished_utc": "2026-12-06T19:01:47.331188+00:00",
+   "result_sha256": "a9b76150ff8e0e3cbdcbf16b12d574a93a2087f394f80999be9ba0307b3a48f1"
+  }
+ ]
+}
